@@ -1,0 +1,15 @@
+[package]
+name = "wasmer-postgres-memory-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Measures the heap and resident cost of wasmer 7 Engine, Store, Module and Instance objects"
+
+# Standalone: never part of the extension's build, whatever the root manifest does.
+[workspace]
+
+[dependencies]
+# Keep the version and features in sync with the extension's Cargo.toml so the numbers track what ships.
+wasmer = { version = "=7.5.0", default-features = false, features = ["sys", "cranelift"] }
+# sysconf(_SC_PAGESIZE) and malloc_trim; already a transitive dependency of wasmer.
+libc = "0.2"
