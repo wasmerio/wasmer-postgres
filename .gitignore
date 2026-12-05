@@ -1,3 +1,4 @@
-/tests/pg
 /target
 /benchmarks/memory/target
+/tests/pg_regress/results
+/tests/pg_regress/regression.*
