@@ -1,9 +1,26 @@
 use pgrx::prelude::*;
 
-// Unqualified on purpose: in the non-test build nothing else uses the prelude glob, and
-// `-D warnings` would flag it as unused. The glob must stay: `#[pg_schema]` on `mod tests`
-// resolves through it in the `pg_test` build.
+mod catalog;
+mod runtime;
+mod sql;
+
 pg_module_magic!(name, version);
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pg_schema]
+mod tests {
+    use pgrx::prelude::*;
+
+    use crate::runtime;
+
+    const TESTS_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wasm/tests.wasm");
+
+    #[pg_test]
+    fn runtime_sum() {
+        let id = runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
+        assert_eq!(runtime::invoke_function(&id, "sum", &[1, 2]), Some(3));
+    }
+}
 
 /// Required by `cargo pgrx test`; must stay at the crate root.
 #[cfg(test)]
