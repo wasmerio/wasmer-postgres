@@ -1,0 +1,7 @@
+BEGIN;
+SELECT * FROM wasmer.instances;
+ id | wasm_file 
+----+-----------
+(0 rows)
+
+ROLLBACK;

@@ -15,10 +15,314 @@ mod tests {
 
     const TESTS_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wasm/tests.wasm");
 
-    #[pg_test]
-    fn runtime_sum() {
+    /// Compiles WAT and writes it to a file named after its hash under the server's temp
+    /// directory; returns the path. The one way test modules reach `wasmer_new_instance`, from
+    /// `#[pg_test]`s and from regress files alike.
+    #[pg_extern]
+    fn wat_file(wat: &str) -> String {
+        let bytes = wasmer::wat2wasm(wat.as_bytes()).unwrap_or_else(|e| error!("invalid WAT: {e}"));
+        let name = format!("wasmer-postgres-{}.wasm", blake3::hash(&bytes).to_hex());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, &bytes)
+            .unwrap_or_else(|e| error!("cannot write `{}`: {e}", path.display()));
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Number of threads in this backend (Linux only; -1 elsewhere).
+    #[pg_extern]
+    fn thread_count() -> i64 {
+        std::fs::read_dir("/proc/self/task").map_or(-1, |tasks| tasks.count() as i64)
+    }
+
+    /// Bitmask of the fault signals currently blocked in this backend: must always be 0.
+    ///
+    /// When Postgres's SIGFPE handler `siglongjmp`s out of wasmer's handler, the kernel never
+    /// restores the signal mask. It stays clean only because wasmer installs its handlers with
+    /// `SA_NODEFER`. A leaked mask would otherwise only show on the next fault, by killing the
+    /// backend.
+    ///
+    /// Only meaningful where the ERROR is caught below the top level, as `error_of` does: an
+    /// ERROR that reaches the backend's main loop has its mask restored by Postgres, so the same
+    /// check in a regress file could never fail.
+    #[pg_extern]
+    fn blocked_signals() -> i64 {
+        // SAFETY: reads the calling thread's mask into a local sigset.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut set);
+            [libc::SIGFPE, libc::SIGSEGV, libc::SIGILL, libc::SIGBUS]
+                .iter()
+                .enumerate()
+                .map(|(bit, signal)| i64::from(libc::sigismember(&set, *signal) == 1) << bit)
+                .sum()
+        }
+    }
+
+    /// Installs wasmer's handlers (first `Store`), then raises SIGFPE outside wasm code.
+    #[pg_extern]
+    fn raise_sigfpe() {
+        let _store = wasmer::Store::new(wasmer::Engine::default());
+        // SAFETY: raising a signal whose handler Postgres installed.
+        unsafe { libc::raise(libc::SIGFPE) };
+    }
+
+    fn load(wat: &str, namespace: &str) -> String {
+        Spi::get_one_with_args::<String>(
+            "SELECT wasmer_new_instance(tests.wat_file($1), $2)",
+            &[wat.into(), namespace.into()],
+        )
+        .unwrap()
+        .expect("module loads")
+    }
+
+    /// Runs `sql` and returns the primary message of the ERROR it raises.
+    fn error_of(sql: &'static str) -> String {
+        use pg_sys::panic::CaughtError;
+        PgTryBuilder::new(|| {
+            Spi::run(sql).unwrap();
+            String::from("no error")
+        })
+        .catch_others(|cause| match cause {
+            CaughtError::PostgresError(report)
+            | CaughtError::ErrorReport(report)
+            | CaughtError::RustPanic {
+                ereport: report, ..
+            } => report.message().to_owned(),
+        })
+        .execute()
+    }
+
+    fn sum_still_works() {
         let id = runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
         assert_eq!(runtime::invoke_function(&id, "sum", &[1, 2]), Some(3));
+        assert_eq!(blocked_signals(), 0);
+    }
+
+    #[pg_test]
+    fn runtime_sum() {
+        assert_eq!(blocked_signals(), 0);
+        sum_still_works();
+    }
+
+    #[pg_test]
+    fn generated_functions() {
+        Spi::run_with_args(
+            "SELECT wasmer_new_instance($1, 'test')",
+            &[TESTS_WASM.into()],
+        )
+        .unwrap();
+        assert_eq!(Spi::get_one::<i32>("SELECT test_sum(1, 2)"), Ok(Some(3)));
+        assert_eq!(Spi::get_one::<i32>("SELECT test_arity_0()"), Ok(Some(42)));
+        assert_eq!(Spi::get_one::<i64>("SELECT test_i64_i64(7)"), Ok(Some(7)));
+        assert_eq!(Spi::get_one::<i32>("SELECT test_void()"), Ok(None));
+        assert!(
+            error_of("SELECT test_f32_f32(1)")
+                .ends_with("not supported yet by the Postgres extension.")
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(1))
+        );
+    }
+
+    /// Loading a module must not leave a thread in the backend (see `runtime::compile`).
+    /// Linux only: `thread_count` reads `/proc`.
+    #[pg_test]
+    fn compile_leaves_no_thread() {
+        assert_eq!(thread_count(), 1);
+        runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
+        // wasmer's per-compile pool thread exits on its own shortly after the compile
+        for _ in 0..100 {
+            if thread_count() == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(thread_count(), 1);
+    }
+
+    /// Every fault wasmer handles itself must surface as an ERROR and leave the backend usable.
+    /// On x86-64: `unreachable` is SIGILL, and so is the signed division by zero, which Cranelift
+    /// checks explicitly. The signed overflow and the unsigned division by zero are left to the
+    /// CPU and arrive as a hardware SIGFPE raised in wasm code, the one signal wasmer shares with
+    /// a Postgres handler. The out-of-bounds load is a SIGSEGV on a guard page. The runaway
+    /// recursion overflows wasmer's own stack, so its handler has to run on the alternate signal
+    /// stack.
+    #[pg_test]
+    fn traps_raise_errors_and_the_backend_survives() {
+        let id = load(
+            r#"(module (memory 1)
+                 (func (export "boom") unreachable)
+                 (func (export "div") (param i32 i32) (result i32) local.get 0 local.get 1 i32.div_s)
+                 (func (export "divu") (param i32 i32) (result i32) local.get 0 local.get 1 i32.div_u)
+                 (func (export "oob") (result i32) i32.const -1 i32.load)
+                 (func $f (export "recurse") (param i32) (result i32) local.get 0 call $f))"#,
+            "trap",
+        );
+        for (sql, export, trap) in [
+            ("SELECT trap_boom()", "boom", "unreachable"),
+            ("SELECT trap_div(7, 0)", "div", "integer divide by zero"),
+            (
+                "SELECT trap_div(-2147483648, -1)",
+                "div",
+                "integer overflow",
+            ),
+            ("SELECT trap_divu(7, 0)", "divu", "integer divide by zero"),
+            ("SELECT trap_oob()", "oob", "out of bounds memory access"),
+            ("SELECT trap_recurse(0)", "recurse", "call stack exhausted"),
+        ] {
+            assert_eq!(
+                error_of(sql),
+                format!(
+                    "Failed to call the `{export}` exported function of instance `{id}`: {trap}"
+                )
+            );
+            assert_eq!(blocked_signals(), 0);
+            assert_eq!(Spi::get_one::<i32>("SELECT trap_div(42, 2)"), Ok(Some(21)));
+        }
+        sum_still_works();
+    }
+
+    /// A SIGFPE raised outside wasm code is not wasmer's: it must be forwarded to Postgres.
+    #[pg_test(error = "floating-point exception")]
+    fn sigfpe_reaches_postgres() {
+        Spi::run("SELECT tests.raise_sigfpe()").unwrap();
+    }
+
+    /// ... and wasmer must still work after Postgres `siglongjmp`ed out of its handler. A wasm
+    /// call comes first because that is the usual order, and the harder one: wasmer registers its
+    /// alternate signal stack on the first call, so from then on Postgres's handler runs on that
+    /// stack and jumps off it.
+    #[pg_test]
+    fn wasm_survives_sigfpe() {
+        sum_still_works();
+        assert_eq!(
+            error_of("SELECT tests.raise_sigfpe()"),
+            "floating-point exception"
+        );
+        sum_still_works();
+    }
+
+    /// 0.1.0 stopped at 10 parameters. The limit is now Postgres's own: 100 arguments per call,
+    /// two of which the generated function uses itself. An export beyond it is skipped.
+    #[pg_test]
+    fn parameter_limit() {
+        let params = |n: usize| "i32 ".repeat(n);
+        load(
+            &format!(
+                r#"(module (func (export "fits") (param {}) (result i32) local.get 97)
+                           (func (export "too_many") (param {}) (result i32) local.get 98))"#,
+                params(98),
+                params(99)
+            ),
+            "limit",
+        );
+        let arguments = (1..=98)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            Spi::get_one::<i32>(&format!("SELECT limit_fits({arguments})")),
+            Ok(Some(98))
+        );
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regproc('limit_too_many') IS NULL"),
+            Ok(Some(true))
+        );
+    }
+
+    #[pg_test]
+    fn many_parameters() {
+        load(
+            r#"(module (func (export "last") (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i64) local.get 11))"#,
+            "wide",
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT wide_last(1,2,3,4,5,6,7,8,9,10,11,12)"),
+            Ok(Some(12))
+        );
+    }
+
+    /// Documents a limitation: wasm code never checks for interrupts, so a cancel or a timeout
+    /// only takes effect once the export has returned. The timeout is armed from Rust because
+    /// `SET statement_timeout` only arms the timer for the next top-level statement. `spin(2^33)`
+    /// takes well over a second; the elapsed-time assertion is what shows the interrupt waited.
+    /// Flip the assertion when wasm execution becomes interruptible.
+    #[pg_test]
+    fn cancel_is_deferred_until_wasm_returns() {
+        load(
+            r#"(module (func (export "spin") (param i64) (result i64) (local i64)
+                 (block (loop local.get 1 local.get 0 i64.ge_u br_if 1
+                              local.get 1 i64.const 1 i64.add local.set 1 br 0))
+                 local.get 1))"#,
+            "cancel",
+        );
+        assert_eq!(Spi::get_one::<i64>("SELECT cancel_spin(10)"), Ok(Some(10)));
+        // SAFETY: STATEMENT_TIMEOUT is registered in every backend by InitPostgres.
+        unsafe { pg_sys::enable_timeout_after(pg_sys::TimeoutId::STATEMENT_TIMEOUT, 50) };
+        let start = std::time::Instant::now();
+        let message = error_of("SELECT cancel_spin(8589934592)");
+        let elapsed = start.elapsed();
+        assert_eq!(message, "canceling statement due to statement timeout");
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1),
+            "ran only {elapsed:?}"
+        );
+        assert_eq!(thread_count(), 1);
+        sum_still_works();
+    }
+
+    /// `RETURNS int4,int8` cannot be generated; such an export must not abort the whole load.
+    #[pg_test]
+    fn multi_value_export_is_skipped() {
+        load(
+            r#"(module (func (export "pair") (result i32 i64) i32.const 1 i64.const 2)
+                       (func (export "one") (result i32) i32.const 1))"#,
+            "mv",
+        );
+        assert_eq!(Spi::get_one::<i32>("SELECT mv_one()"), Ok(Some(1)));
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regproc('mv_pair') IS NULL"),
+            Ok(Some(true))
+        );
+    }
+
+    /// An export name is arbitrary text chosen by whoever built the module. It must reach the
+    /// generated function as data only, whatever quoting characters it contains.
+    #[pg_test]
+    fn export_name_cannot_inject_sql() {
+        load(
+            r#"(module
+                 (func (export "a$F$b") (result i32) i32.const 5)
+                 (func (export "q'$$\\") (result i32) i32.const 6)
+                 (func (export "x$F$ LANGUAGE plpgsql SET check_function_bodies = off; CREATE TABLE injected (); --")
+                   (result i32) i32.const 7))"#,
+            "inj",
+        );
+        assert_eq!(Spi::get_one::<i32>(r#"SELECT "inj_a$F$b"()"#), Ok(Some(5)));
+        assert_eq!(Spi::get_one::<i32>(r#"SELECT "inj_q'$$\"()"#), Ok(Some(6)));
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regclass('injected') IS NULL"),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM pg_proc WHERE proname LIKE 'inj\\_%'"),
+            Ok(Some(3))
+        );
+    }
+
+    #[pg_test]
+    fn failed_load_returns_null_and_same_file_keeps_one_row() {
+        assert_eq!(
+            Spi::get_one::<String>("SELECT wasmer__new_instance('/nonexistent')"),
+            Ok(None)
+        );
+        let first = runtime::new_instance(TESTS_WASM);
+        assert_eq!(first, runtime::new_instance(TESTS_WASM));
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(1))
+        );
     }
 }
 

@@ -1,0 +1,51 @@
+\getenv abs_srcdir PG_ABS_SRCDIR
+BEGIN;
+SELECT wasmer_new_instance(:'abs_srcdir' || '/../wasm/tests.wasm', 'test');
+         wasmer_new_instance          
+--------------------------------------
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_sum(1, 2) AS x) AS T;
+  type   | x 
+---------+---
+ integer | 3
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_arity_0() AS x) AS T;
+  type   | x  
+---------+----
+ integer | 42
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_i32_i32(7) AS x) AS T;
+  type   | x 
+---------+---
+ integer | 7
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_i64_i64(7) AS x) AS T;
+  type  | x 
+--------+---
+ bigint | 7
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_bool_casted_to_i32() AS x) AS T;
+  type   | x 
+---------+---
+ integer | 1
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_string() AS x) AS T;
+  type   |    x    
+---------+---------
+ integer | 1048576
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test_void() AS x) AS T;
+  type   | x 
+---------+---
+ integer |  
+(1 row)
+
+ROLLBACK;
