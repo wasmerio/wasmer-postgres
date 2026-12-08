@@ -5,18 +5,20 @@
 - **Postgres version.** 0.1.0 only ran on Postgres 10; 0.2.0 needs Postgres 16, 17 or 18. There is
   no in-place `ALTER EXTENSION … UPDATE`: migrating is a major-version upgrade of the cluster, with a
   cleanup before it.
-- **Names.** The extension is now called `wasmer`, and so is everything it creates:
+- **Names.** The extension is now called `wasmer`, and everything it creates is in schema `wasmer`:
 
   | 0.1.0 | 0.2.0 |
   |---|---|
   | `CREATE EXTENSION wasm` | `CREATE EXTENSION wasmer` |
   | `wasm_init(text)` | removed, `CREATE EXTENSION wasmer` is the whole setup |
-  | `wasm_new_instance(text, text)` | `wasmer_new_instance(text, text)` |
+  | `wasm_new_instance(text, text)` | `wasmer.new_instance(text, text)` |
   | `wasm.instances` | `wasmer.instances` |
   | `wasm.exported_functions` | `wasmer.exported_functions` |
 
-  The functions generated for a module, `<namespace>_<export>`, keep their names and signatures.
-  Instance IDs change, because they are now derived from a BLAKE3 hash of the module.
+  | generated `<namespace>_<export>` | `<namespace>.<export>`, in a schema named after the namespace |
+
+  The generated functions keep their signatures. Instance IDs change, because they are now derived
+  from a BLAKE3 hash of the module.
 
 > This procedure has been reviewed but not run against a real 0.1.0 installation: a Postgres 10
 > build of 0.1.0 could not be reproduced. Try it on a copy of your cluster first.
@@ -74,23 +76,53 @@ WHERE l.lanname = 'plpgsql'
   AND p.prosrc ~ 'wasm__invoke_function_[0-9]+\(';
 ```
 
-Calling `wasmer_new_instance` with the same module and namespace replaces each of them
-(`CREATE OR REPLACE`). Drop the ones whose export no longer exists.
+Note which modules and namespaces they came from, then drop them all. 0.2.0 does not replace them,
+because it creates `<namespace>.<export>` in the schema `<namespace>` instead of
+`<namespace>_<export>` in the current one:
 
-Then update your own SQL: `wasm_new_instance` → `wasmer_new_instance`, `wasm.instances` →
-`wasmer.instances`, `wasm.exported_functions` → `wasmer.exported_functions`, and delete any call
-to `wasm_init`.
+```sql
+DO $$
+DECLARE
+  f regprocedure;
+BEGIN
+  FOR f IN
+    SELECT p.oid
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+    WHERE l.lanname = 'plpgsql'
+      AND p.proname <> 'wasm_new_instance'
+      AND p.prosrc ~ 'wasm__invoke_function_[0-9]+\('
+  LOOP
+    EXECUTE format('DROP FUNCTION %s', f);
+  END LOOP;
+END $$;
+```
+
+Then, for each namespace, create its schema (`CREATE SCHEMA <namespace>`) and call
+`wasmer.new_instance` again with each of its modules.
+
+Then update your own SQL: `wasm_new_instance` → `wasmer.new_instance`, `<namespace>_<export>(…)`
+→ `<namespace>.<export>(…)`, `wasm.instances` → `wasmer.instances`, `wasm.exported_functions` →
+`wasmer.exported_functions`, and delete any call to `wasm_init`. A namespace that is a reserved
+word, such as `limit`, now has to be quoted: `"limit".fits(…)`.
+
+Every role other than a superuser that loaded modules or called generated functions now needs
+`GRANT USAGE ON SCHEMA wasmer TO …`. In 0.1.0 those functions were in `public` and anyone could
+call them.
 
 ## Behaviour changes to be aware of
 
-- A module that cannot be loaded still makes `wasmer_new_instance` return `NULL`, now with a
+- A module that cannot be loaded still makes `wasmer.new_instance` return `NULL`, now with a
   `WARNING` that says why.
 - Exported functions can have up to 98 parameters (it was 10). One with more is listed in
   `wasmer.exported_functions` but gets no SQL function.
-- A namespace that needs quoting, such as `MyNs`, used to fail with a syntax error. It now creates
-  `"MyNs_sum"`, which has to be called with the double quotes. Lowercase namespaces avoid this.
+- A namespace that needs quoting, such as `MyNs`, used to fail with a syntax error. It now names
+  schema `"MyNs"`, whose functions have to be called with the double quotes, as in `"MyNs".sum(…)`.
+  Lowercase namespaces avoid this.
+- The schema of a namespace must exist before `wasmer.new_instance` uses it. A missing schema, or a
+  NULL namespace, raises an error before the module is loaded; in 0.1.0 a NULL namespace failed
+  only after loading.
 - `wasmer.instances` and `wasmer.exported_functions` are views, not foreign tables.
 - An exported function that returns more than one value is listed in `wasmer.exported_functions`
-  but gets no SQL function; `wasmer_new_instance` emits a `WARNING` for it.
+  but gets no SQL function; `wasmer.new_instance` emits a `WARNING` for it.
 
 [pgrx]: https://github.com/pgcentralfoundation/pgrx

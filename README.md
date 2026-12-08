@@ -17,7 +17,8 @@ Features:
 it's fun to play with it.
 
 > Coming from 0.1.0? The extension is now called `wasmer` (it was
-`wasm`), and its functions and schema are renamed accordingly. See
+`wasm`), everything it creates lives in the `wasmer` schema, and the
+generated functions live in a schema named after the namespace. See
 [`MIGRATING.md`](MIGRATING.md).
 
 # Installation
@@ -48,7 +49,14 @@ $ just host=$host port=$port database=$database activate
 ```
 
 And you are ready to go! The last step is nothing more than `CREATE
-EXTENSION wasmer`; there is no initialization function to call.
+EXTENSION wasmer`; there is no initialization function to call. It
+creates the `wasmer` schema and puts every object of the extension in
+it. `DROP EXTENSION wasmer` leaves that schema behind, empty.
+
+Only roles with `USAGE` on the `wasmer` schema can use the extension,
+and that includes calling the generated functions. At first that means
+superusers only. `GRANT USAGE ON SCHEMA wasmer TO some_role` lets
+`some_role` load any file the server can read as a module.
 
 To hack on the extension, `cargo pgrx init --pg18 download` builds a
 private Postgres, and `just run` starts it and opens a `psql` shell
@@ -83,39 +91,44 @@ to `examples/simple.wasm` ([download it][download-simple-wasm]). To
 use the `sum` exported function, first, create a new instance of the
 WebAssembly module, and second, call the `sum` function.
 
-To instantiate a WebAssembly module, the `wasmer_new_instance` function
+To instantiate a WebAssembly module, the `wasmer.new_instance` function
 must be used. It has two arguments:
 
   1. The absolute path to the WebAssembly module, and
-  2. A namespace used to prefix exported functions in SQL.
+  2. A namespace: the schema that receives the exported functions in
+     SQL. It must already exist; `wasmer.new_instance` raises an error
+     before loading anything otherwise.
 
 For instance, calling
-`wasmer_new_instance('/path/to/simple.wasm', 'ns')` will create the
-`ns_sum` function that is a direct call to the `sum` exported function
+`wasmer.new_instance('/path/to/simple.wasm', 'ns')` will create the
+`ns.sum` function that is a direct call to the `sum` exported function
 of the WebAssembly instance. Thus:
 
 ```sql
+-- The schema that receives the exported functions.
+CREATE SCHEMA ns;
+
 -- New instance of the `simple.wasm` WebAssembly module.
-SELECT wasmer_new_instance('/absolute/path/to/simple.wasm', 'ns');
+SELECT wasmer.new_instance('/absolute/path/to/simple.wasm', 'ns');
 
 -- Call a WebAssembly exported function!
-SELECT ns_sum(1, 2);
+SELECT ns.sum(1, 2);
 
---  ns_sum
--- --------
---       3
+--  sum
+-- -----
+--    3
 -- (1 row)
 ```
 
 Isn't it awesome? Calling Rust from Postgres through WebAssembly!
 
-Let's inspect a little bit further the `ns_sum` function:
+Let's inspect a little bit further the `ns.sum` function:
 
 ```sql
 \x
-\df+ ns_sum
-Schema              | public
-Name                | ns_sum
+\df+ ns.sum
+Schema              | ns
+Name                | sum
 Result data type    | integer
 Argument data types | integer, integer
 Type                | func
@@ -130,7 +143,7 @@ Internal name       |
 Description         |
 ```
 
-The Postgres `ns_sum` signature is `(integer, integer) -> integer`,
+The Postgres `ns.sum` signature is `(integer, integer) -> integer`,
 which maps the Rust `sum` signature `(i32, i32) -> i32`.
 
 So far, only the WebAssembly types `i32` and `i64` are supported; they
@@ -138,17 +151,19 @@ respectively map to `integer` and `bigint` in Postgres. Exported
 functions that take or return `f32` or `f64` are listed (as `numeric`)
 but calling them raises an error, and `v128` is not supported.
 
-The namespace is used as is to build the function name, which is then
-quoted like any identifier: with the namespace `MyNs`, the function is
-`"MyNs_sum"` and must be called with the double quotes. Lowercase
-namespaces avoid that.
+The namespace is used as is for the schema name, which is then quoted
+like any identifier: with the namespace `MyNs`, the function is
+`"MyNs".sum` and must be called with the double quotes. Lowercase
+namespaces avoid that. The same goes for export names that are not
+plain lowercase identifiers. Loading a module into a namespace again
+replaces the functions of the exports it shares with the previous
+module and keeps the others.
 
 [download-simple-wasm]: https://github.com/wasmerio/wasmer-postgres/blob/master/examples/simple.wasm
 
 ## Inspect a WebAssembly instance
 
-The extension provides two views, gathered together in the `wasmer`
-schema:
+The extension provides two views, also in the `wasmer` schema:
 
   * `wasmer.instances` has the `id` and `wasm_file` columns,
     respectively for the instance ID, and the path of the WebAssembly
@@ -191,7 +206,7 @@ WHERE
   * An instance lives in the memory of the connection (the Postgres
     backend process) that created it. Another connection does not see
     it, and calling a generated function there raises ``Instance with
-    ID `…` isn't found``, until `wasmer_new_instance` is called in
+    ID `…` isn't found``, until `wasmer.new_instance` is called in
     that connection too.
   * WebAssembly code cannot be cancelled or timed out: a query cancel
     or a `statement_timeout` only takes effect once the exported

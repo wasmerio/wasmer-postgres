@@ -16,7 +16,7 @@ mod tests {
     const TESTS_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wasm/tests.wasm");
 
     /// Compiles WAT and writes it to a file named after its hash under the server's temp
-    /// directory; returns the path. The one way test modules reach `wasmer_new_instance`, from
+    /// directory; returns the path. The one way test modules reach `wasmer.new_instance`, from
     /// `#[pg_test]`s and from regress files alike.
     #[pg_extern]
     fn wat_file(wat: &str) -> String {
@@ -66,9 +66,11 @@ mod tests {
         unsafe { libc::raise(libc::SIGFPE) };
     }
 
+    /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it.
     fn load(wat: &str, namespace: &str) -> String {
+        Spi::run(&format!("CREATE SCHEMA {namespace}")).unwrap();
         Spi::get_one_with_args::<String>(
-            "SELECT wasmer_new_instance(tests.wat_file($1), $2)",
+            "SELECT wasmer.new_instance(tests.wat_file($1), $2)",
             &[wat.into(), namespace.into()],
         )
         .unwrap()
@@ -106,22 +108,54 @@ mod tests {
 
     #[pg_test]
     fn generated_functions() {
+        Spi::run("CREATE SCHEMA test").unwrap();
         Spi::run_with_args(
-            "SELECT wasmer_new_instance($1, 'test')",
+            "SELECT wasmer.new_instance($1, 'test')",
             &[TESTS_WASM.into()],
         )
         .unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT test_sum(1, 2)"), Ok(Some(3)));
-        assert_eq!(Spi::get_one::<i32>("SELECT test_arity_0()"), Ok(Some(42)));
-        assert_eq!(Spi::get_one::<i64>("SELECT test_i64_i64(7)"), Ok(Some(7)));
-        assert_eq!(Spi::get_one::<i32>("SELECT test_void()"), Ok(None));
+        assert_eq!(Spi::get_one::<i32>("SELECT test.sum(1, 2)"), Ok(Some(3)));
+        assert_eq!(Spi::get_one::<i32>("SELECT test.arity_0()"), Ok(Some(42)));
+        assert_eq!(Spi::get_one::<i64>("SELECT test.i64_i64(7)"), Ok(Some(7)));
+        assert_eq!(Spi::get_one::<i32>("SELECT test.void()"), Ok(None));
         assert!(
-            error_of("SELECT test_f32_f32(1)")
+            error_of("SELECT test.f32_f32(1)")
                 .ends_with("not supported yet by the Postgres extension.")
         );
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
             Ok(Some(1))
+        );
+    }
+
+    /// The namespace names an existing schema, taken as is (no case folding): a missing one is
+    /// an ERROR raised before the module is even loaded. A mixed-case namespace has to be quoted
+    /// at call time.
+    #[pg_test]
+    fn namespace_is_an_existing_schema() {
+        assert_eq!(
+            error_of("SELECT wasmer.new_instance('/nonexistent', 'MyNs')"),
+            r#"wasmer.new_instance: schema "MyNs" does not exist"#
+        );
+        assert_eq!(
+            error_of("SELECT wasmer.new_instance('/nonexistent', NULL)"),
+            "wasmer.new_instance: namespace must not be NULL"
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+        Spi::run(r#"CREATE SCHEMA "MyNs""#).unwrap();
+        for _ in 0..2 {
+            Spi::run_with_args(
+                "SELECT wasmer.new_instance($1, 'MyNs')",
+                &[TESTS_WASM.into()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            Spi::get_one::<i32>(r#"SELECT "MyNs".sum(1, 2)"#),
+            Ok(Some(3))
         );
     }
 
@@ -160,16 +194,16 @@ mod tests {
             "trap",
         );
         for (sql, export, trap) in [
-            ("SELECT trap_boom()", "boom", "unreachable"),
-            ("SELECT trap_div(7, 0)", "div", "integer divide by zero"),
+            ("SELECT trap.boom()", "boom", "unreachable"),
+            ("SELECT trap.div(7, 0)", "div", "integer divide by zero"),
             (
-                "SELECT trap_div(-2147483648, -1)",
+                "SELECT trap.div(-2147483648, -1)",
                 "div",
                 "integer overflow",
             ),
-            ("SELECT trap_divu(7, 0)", "divu", "integer divide by zero"),
-            ("SELECT trap_oob()", "oob", "out of bounds memory access"),
-            ("SELECT trap_recurse(0)", "recurse", "call stack exhausted"),
+            ("SELECT trap.divu(7, 0)", "divu", "integer divide by zero"),
+            ("SELECT trap.oob()", "oob", "out of bounds memory access"),
+            ("SELECT trap.recurse(0)", "recurse", "call stack exhausted"),
         ] {
             assert_eq!(
                 error_of(sql),
@@ -178,7 +212,7 @@ mod tests {
                 )
             );
             assert_eq!(blocked_signals(), 0);
-            assert_eq!(Spi::get_one::<i32>("SELECT trap_div(42, 2)"), Ok(Some(21)));
+            assert_eq!(Spi::get_one::<i32>("SELECT trap.div(42, 2)"), Ok(Some(21)));
         }
         sum_still_works();
     }
@@ -215,18 +249,18 @@ mod tests {
                 params(98),
                 params(99)
             ),
-            "limit",
+            "params",
         );
         let arguments = (1..=98)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
         assert_eq!(
-            Spi::get_one::<i32>(&format!("SELECT limit_fits({arguments})")),
+            Spi::get_one::<i32>(&format!("SELECT params.fits({arguments})")),
             Ok(Some(98))
         );
         assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('limit_too_many') IS NULL"),
+            Spi::get_one::<bool>("SELECT to_regproc('params.too_many') IS NULL"),
             Ok(Some(true))
         );
     }
@@ -238,7 +272,7 @@ mod tests {
             "wide",
         );
         assert_eq!(
-            Spi::get_one::<i64>("SELECT wide_last(1,2,3,4,5,6,7,8,9,10,11,12)"),
+            Spi::get_one::<i64>("SELECT wide.last(1,2,3,4,5,6,7,8,9,10,11,12)"),
             Ok(Some(12))
         );
     }
@@ -257,11 +291,11 @@ mod tests {
                  local.get 1))"#,
             "cancel",
         );
-        assert_eq!(Spi::get_one::<i64>("SELECT cancel_spin(10)"), Ok(Some(10)));
+        assert_eq!(Spi::get_one::<i64>("SELECT cancel.spin(10)"), Ok(Some(10)));
         // SAFETY: STATEMENT_TIMEOUT is registered in every backend by InitPostgres.
         unsafe { pg_sys::enable_timeout_after(pg_sys::TimeoutId::STATEMENT_TIMEOUT, 50) };
         let start = std::time::Instant::now();
-        let message = error_of("SELECT cancel_spin(8589934592)");
+        let message = error_of("SELECT cancel.spin(8589934592)");
         let elapsed = start.elapsed();
         assert_eq!(message, "canceling statement due to statement timeout");
         assert!(
@@ -280,9 +314,9 @@ mod tests {
                        (func (export "one") (result i32) i32.const 1))"#,
             "mv",
         );
-        assert_eq!(Spi::get_one::<i32>("SELECT mv_one()"), Ok(Some(1)));
+        assert_eq!(Spi::get_one::<i32>("SELECT mv.one()"), Ok(Some(1)));
         assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('mv_pair') IS NULL"),
+            Spi::get_one::<bool>("SELECT to_regproc('mv.pair') IS NULL"),
             Ok(Some(true))
         );
     }
@@ -299,14 +333,16 @@ mod tests {
                    (result i32) i32.const 7))"#,
             "inj",
         );
-        assert_eq!(Spi::get_one::<i32>(r#"SELECT "inj_a$F$b"()"#), Ok(Some(5)));
-        assert_eq!(Spi::get_one::<i32>(r#"SELECT "inj_q'$$\"()"#), Ok(Some(6)));
+        assert_eq!(Spi::get_one::<i32>(r#"SELECT inj."a$F$b"()"#), Ok(Some(5)));
+        assert_eq!(Spi::get_one::<i32>(r#"SELECT inj."q'$$\"()"#), Ok(Some(6)));
         assert_eq!(
             Spi::get_one::<bool>("SELECT to_regclass('injected') IS NULL"),
             Ok(Some(true))
         );
         assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM pg_proc WHERE proname LIKE 'inj\\_%'"),
+            Spi::get_one::<i64>(
+                "SELECT count(*) FROM pg_proc WHERE pronamespace = 'inj'::regnamespace"
+            ),
             Ok(Some(3))
         );
     }
@@ -314,7 +350,7 @@ mod tests {
     #[pg_test]
     fn failed_load_returns_null_and_same_file_keeps_one_row() {
         assert_eq!(
-            Spi::get_one::<String>("SELECT wasmer__new_instance('/nonexistent')"),
+            Spi::get_one::<String>("SELECT wasmer._new_instance('/nonexistent')"),
             Ok(None)
         );
         let first = runtime::new_instance(TESTS_WASM);

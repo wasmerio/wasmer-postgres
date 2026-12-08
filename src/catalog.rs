@@ -2,13 +2,13 @@ use pgrx::prelude::*;
 
 use crate::runtime;
 
-#[pg_extern(name = "wasmer__new_instance")]
+#[pg_extern(name = "_new_instance")]
 fn new_instance(wasm_file: &str) -> Option<String> {
     runtime::new_instance(wasm_file)
 }
 
-/// SQL: wasmer__invoke_function(text, text, VARIADIC bigint[]) RETURNS bigint STRICT
-#[pg_extern(name = "wasmer__invoke_function")]
+/// SQL: wasmer._invoke_function(text, text, VARIADIC bigint[]) RETURNS bigint STRICT
+#[pg_extern(name = "_invoke_function")]
 fn invoke_function(
     instance_id: &str,
     function_name: &str,
@@ -21,12 +21,12 @@ fn invoke_function(
     runtime::invoke_function(instance_id, function_name, &args)
 }
 
-#[pg_extern(name = "wasmer__instances")]
+#[pg_extern(name = "_instances")]
 fn instances() -> TableIterator<'static, (name!(id, String), name!(wasm_file, String))> {
     TableIterator::new(runtime::instances())
 }
 
-#[pg_extern(name = "wasmer__exported_functions")]
+#[pg_extern(name = "_exported_functions")]
 fn exported_functions() -> TableIterator<
     'static,
     (

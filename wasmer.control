@@ -2,6 +2,6 @@ comment = 'A Postgres extension to run WebAssembly binaries.'
 default_version = '@CARGO_VERSION@'
 module_pathname = '$libdir/wasmer'
 relocatable = false
-schema = 'public'
+schema = 'wasmer'
 superuser = true
 trusted = false

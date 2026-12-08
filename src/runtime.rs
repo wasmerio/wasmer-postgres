@@ -130,7 +130,7 @@ pub fn new_instance(wasm_file: &str) -> Option<String> {
             Some(id)
         }
         Err(msg) => {
-            warning!("wasmer__new_instance: {msg}"); // deliberately outside with_runtime
+            warning!("wasmer._new_instance: {msg}"); // deliberately outside with_runtime
             None
         }
     }

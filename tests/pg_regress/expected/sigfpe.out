@@ -1,5 +1,6 @@
 -- One session: Postgres longjmps out of wasmer's SIGFPE handler, then wasmer must trap again.
-SELECT wasmer_new_instance(tests.wat_file(
+CREATE SCHEMA sigfpe;
+SELECT wasmer.new_instance(tests.wat_file(
     '(module (func (export "boom") unreachable)
              (func (export "sum") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))'
 ), 'sigfpe') IS NOT NULL AS loaded;
@@ -9,26 +10,26 @@ SELECT wasmer_new_instance(tests.wat_file(
 (1 row)
 
 -- A wasm call first: from here on wasmer's alternate signal stack is registered.
-SELECT sigfpe_sum(0, 1);
- sigfpe_sum 
-------------
-          1
+SELECT sigfpe.sum(0, 1);
+ sum 
+-----
+   1
 (1 row)
 
 SELECT tests.raise_sigfpe();
 ERROR:  floating-point exception
-SELECT sigfpe_sum(1, 2);
- sigfpe_sum 
-------------
-          3
+SELECT sigfpe.sum(1, 2);
+ sum 
+-----
+   3
 (1 row)
 
-SELECT sigfpe_boom();
+SELECT sigfpe.boom();
 ERROR:  Failed to call the `boom` exported function of instance `9a80fa5a-2c86-51d0-abba-f9f3d7635021`: unreachable
-SELECT sigfpe_sum(40, 2);
- sigfpe_sum 
-------------
-         42
+SELECT sigfpe.sum(40, 2);
+ sum 
+-----
+  42
 (1 row)
 
 SELECT tests.thread_count();
@@ -37,4 +38,5 @@ SELECT tests.thread_count();
             1
 (1 row)
 
-DROP FUNCTION sigfpe_boom(), sigfpe_sum(integer, integer);
+DROP FUNCTION sigfpe.boom(), sigfpe.sum(integer, integer);
+DROP SCHEMA sigfpe;
