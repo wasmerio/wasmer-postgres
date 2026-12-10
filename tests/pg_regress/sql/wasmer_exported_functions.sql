@@ -1,7 +1,7 @@
 \getenv abs_srcdir PG_ABS_SRCDIR
 BEGIN;
 CREATE SCHEMA test;
-SELECT wasmer.new_instance(:'abs_srcdir' || '/../wasm/tests.wasm', 'test');
+SELECT wasmer.new_instance(pg_read_binary_file(:'abs_srcdir' || '/../wasm/tests.wasm'), 'test');
 SELECT pg_typeof(x) AS type, x FROM (SELECT test.sum(1, 2) AS x) AS T;
 SELECT pg_typeof(x) AS type, x FROM (SELECT test.arity_0() AS x) AS T;
 SELECT pg_typeof(x) AS type, x FROM (SELECT test.i32_i32(7) AS x) AS T;

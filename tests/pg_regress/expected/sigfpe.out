@@ -1,6 +1,6 @@
 -- One session: Postgres longjmps out of wasmer's SIGFPE handler, then wasmer must trap again.
 CREATE SCHEMA sigfpe;
-SELECT wasmer.new_instance(tests.wat_file(
+SELECT wasmer.new_instance(tests.wat2wasm(
     '(module (func (export "boom") unreachable)
              (func (export "sum") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))'
 ), 'sigfpe') IS NOT NULL AS loaded;

@@ -2,13 +2,14 @@
 -- with it as the search_path. Names are still qualified, here and in the bodies below, because
 -- the bodies run with the caller's search_path.
 CREATE VIEW wasmer.instances AS
-    SELECT id, wasm_file FROM wasmer._instances();
+    SELECT id FROM wasmer._instances();
 CREATE VIEW wasmer.exported_functions AS
     SELECT instance_id, name, inputs, outputs FROM wasmer._exported_functions();
 
--- Loads a module and creates one function per export, `<namespace>.<export>`, in the schema named
--- `namespace`, which must exist.
-CREATE FUNCTION wasmer.new_instance(module_pathname text, namespace text) RETURNS text AS $$
+-- Loads a module from its bytes and creates one function per export, `<namespace>.<export>`, in
+-- the schema named `namespace`, which must exist. The extension never reads files: a caller that
+-- has the module on the server uses `pg_read_binary_file`, which brings its own privilege check.
+CREATE FUNCTION wasmer.new_instance(module bytea, namespace text) RETURNS text AS $$
 DECLARE
     current_instance_id text;
     exported_function RECORD;
@@ -29,7 +30,7 @@ BEGIN
     END IF;
 
     -- One row, possibly NULL: a failed wasmer._new_instance makes this function return NULL (0.1.0 parity).
-    SELECT wasmer._new_instance(module_pathname) INTO STRICT current_instance_id;
+    SELECT wasmer._new_instance(module) INTO STRICT current_instance_id;
 
     FOR exported_function IN
         SELECT

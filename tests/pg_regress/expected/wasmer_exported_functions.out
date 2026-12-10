@@ -1,7 +1,7 @@
 \getenv abs_srcdir PG_ABS_SRCDIR
 BEGIN;
 CREATE SCHEMA test;
-SELECT wasmer.new_instance(:'abs_srcdir' || '/../wasm/tests.wasm', 'test');
+SELECT wasmer.new_instance(pg_read_binary_file(:'abs_srcdir' || '/../wasm/tests.wasm'), 'test');
              new_instance             
 --------------------------------------
  0ebdf2c7-54c5-530a-ae1b-aba33f5057c6

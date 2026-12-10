@@ -3,8 +3,8 @@ use pgrx::prelude::*;
 use crate::runtime;
 
 #[pg_extern(name = "_new_instance")]
-fn new_instance(wasm_file: &str) -> Option<String> {
-    runtime::new_instance(wasm_file)
+fn new_instance(module: &[u8]) -> Option<String> {
+    runtime::new_instance(module)
 }
 
 /// SQL: wasmer._invoke_function(text, text, VARIADIC bigint[]) RETURNS bigint STRICT
@@ -22,8 +22,8 @@ fn invoke_function(
 }
 
 #[pg_extern(name = "_instances")]
-fn instances() -> TableIterator<'static, (name!(id, String), name!(wasm_file, String))> {
-    TableIterator::new(runtime::instances())
+fn instances() -> TableIterator<'static, (name!(id, String),)> {
+    TableIterator::new(runtime::instances().into_iter().map(|id| (id,)))
 }
 
 #[pg_extern(name = "_exported_functions")]

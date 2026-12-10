@@ -94,22 +94,28 @@ WebAssembly module, and second, call the `sum` function.
 To instantiate a WebAssembly module, the `wasmer.new_instance` function
 must be used. It has two arguments:
 
-  1. The absolute path to the WebAssembly module, and
+  1. The WebAssembly module itself, as `bytea`, and
   2. A namespace: the schema that receives the exported functions in
      SQL. It must already exist; `wasmer.new_instance` raises an error
      before loading anything otherwise.
 
+The extension never reads files. A module that is on the database
+server can be read with `pg_read_binary_file`, which by default only
+superusers and members of `pg_read_server_files` may call for a path
+outside the data directory. A client can also send the bytes as a
+`bytea` query parameter.
+
 For instance, calling
-`wasmer.new_instance('/path/to/simple.wasm', 'ns')` will create the
-`ns.sum` function that is a direct call to the `sum` exported function
-of the WebAssembly instance. Thus:
+`wasmer.new_instance(pg_read_binary_file('/path/to/simple.wasm'), 'ns')`
+will create the `ns.sum` function that is a direct call to the `sum`
+exported function of the WebAssembly instance. Thus:
 
 ```sql
 -- The schema that receives the exported functions.
 CREATE SCHEMA ns;
 
 -- New instance of the `simple.wasm` WebAssembly module.
-SELECT wasmer.new_instance('/absolute/path/to/simple.wasm', 'ns');
+SELECT wasmer.new_instance(pg_read_binary_file('/absolute/path/to/simple.wasm'), 'ns');
 
 -- Call a WebAssembly exported function!
 SELECT ns.sum(1, 2);
@@ -165,9 +171,8 @@ module and keeps the others.
 
 The extension provides two views, also in the `wasmer` schema:
 
-  * `wasmer.instances` has the `id` and `wasm_file` columns,
-    respectively for the instance ID, and the path of the WebAssembly
-    module,
+  * `wasmer.instances` has the `id` column, for the instance ID (derived
+    from a hash of the module's bytes),
   * `wasmer.exported_functions` has the `instance_id`, `name`,
     `inputs` and `outputs` columns, respectively for the instance ID
     of the exported function, its name, its input types (already
@@ -180,9 +185,9 @@ Let's see:
 -- Select all WebAssembly instances.
 SELECT * FROM wasmer.instances;
 
---                   id                  |          wasm_file
--- --------------------------------------+-------------------------------
---  d722d20e-4531-5706-a7e1-1a23f63cdfb7 | /absolute/path/to/simple.wasm
+--                   id
+-- --------------------------------------
+--  d722d20e-4531-5706-a7e1-1a23f63cdfb7
 -- (1 row)
 
 -- Select all exported functions for a specific instance.

@@ -12,7 +12,6 @@ pub struct InstanceInfo {
     pub store: Store, // one per instance: owns the VM instance and its linear memory
     pub module: Module,
     pub instance: Instance,
-    pub wasm_file: String,
 }
 // Dropping an InstanceInfo frees everything: code, memory (munmap) and VM instance.
 
@@ -91,20 +90,18 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), CompileError> {
 }
 
 /// Everything that can fail happens here, outside the RefCell borrow.
-fn load(wasm_file: &str) -> Result<(String, InstanceInfo), String> {
-    let bytes = std::fs::read(wasm_file).map_err(|e| format!("cannot read `{wasm_file}`: {e}"))?;
-    let (engine, module) =
-        compile(&bytes).map_err(|e| format!("cannot compile `{wasm_file}`: {e}"))?;
+fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), String> {
+    let (engine, module) = compile(bytes).map_err(|e| format!("cannot compile the module: {e}"))?;
     // The first `Store` installs wasmer's signal handlers, once per process. That must never
     // happen in the postmaster: every backend installs its own SIGFPE handler over the inherited
     // one, while wasmer's once-per-process guard would say its handler is still in place.
     debug_assert!(unsafe { pg_sys::MyProcPid != pg_sys::PostmasterPid });
     let mut store = Store::new(engine.clone());
     let instance = Instance::new(&mut store, &module, &Imports::new())
-        .map_err(|e| format!("cannot instantiate `{wasm_file}`: {e}"))?;
+        .map_err(|e| format!("cannot instantiate the module: {e}"))?;
     let id = Uuid::new_v5(
         &Uuid::NAMESPACE_OID,
-        blake3::hash(&bytes).to_hex().as_bytes(),
+        blake3::hash(bytes).to_hex().as_bytes(),
     )
     .hyphenated()
     .to_string();
@@ -115,15 +112,14 @@ fn load(wasm_file: &str) -> Result<(String, InstanceInfo), String> {
             store,
             module,
             instance,
-            wasm_file: wasm_file.to_owned(),
         },
     ))
 }
 
 /// Parity: NULL on any failure, never an ERROR. Same hash ⇒ same id ⇒ the entry is replaced and the
 /// old InstanceInfo (code, memory, VM instance) is dropped, after the borrow is released.
-pub fn new_instance(wasm_file: &str) -> Option<String> {
-    match load(wasm_file) {
+pub fn new_instance(bytes: &[u8]) -> Option<String> {
+    match load(bytes) {
         Ok((id, info)) => {
             let replaced = with_runtime(|rt| rt.instances.insert(id.clone(), info));
             drop(replaced);
@@ -191,14 +187,9 @@ pub fn wasm_type_to_pg_type(ty: &Type) -> &'static str {
     }
 }
 
-/// (id, wasm_file) in id order.
-pub fn instances() -> Vec<(String, String)> {
-    with_runtime(|rt| {
-        rt.instances
-            .iter()
-            .map(|(id, i)| (id.clone(), i.wasm_file.clone()))
-            .collect()
-    })
+/// Instance ids in id order.
+pub fn instances() -> Vec<String> {
+    with_runtime(|rt| rt.instances.keys().cloned().collect())
 }
 
 /// (instance_id, name, inputs, outputs): instances in id order, exports in bytecode order.

@@ -13,19 +13,18 @@ mod tests {
 
     use crate::runtime;
 
-    const TESTS_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wasm/tests.wasm");
+    const TESTS_WASM: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/wasm/tests.wasm"
+    ));
 
-    /// Compiles WAT and writes it to a file named after its hash under the server's temp
-    /// directory; returns the path. The one way test modules reach `wasmer.new_instance`, from
-    /// `#[pg_test]`s and from regress files alike.
+    /// Compiles WAT to a module for `wasmer.new_instance`, from `#[pg_test]`s and from regress
+    /// files alike.
     #[pg_extern]
-    fn wat_file(wat: &str) -> String {
-        let bytes = wasmer::wat2wasm(wat.as_bytes()).unwrap_or_else(|e| error!("invalid WAT: {e}"));
-        let name = format!("wasmer-postgres-{}.wasm", blake3::hash(&bytes).to_hex());
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, &bytes)
-            .unwrap_or_else(|e| error!("cannot write `{}`: {e}", path.display()));
-        path.to_string_lossy().into_owned()
+    fn wat2wasm(wat: &str) -> Vec<u8> {
+        wasmer::wat2wasm(wat.as_bytes())
+            .unwrap_or_else(|e| error!("invalid WAT: {e}"))
+            .into_owned()
     }
 
     /// Number of threads in this backend (Linux only; -1 elsewhere).
@@ -70,7 +69,7 @@ mod tests {
     fn load(wat: &str, namespace: &str) -> String {
         Spi::run(&format!("CREATE SCHEMA {namespace}")).unwrap();
         Spi::get_one_with_args::<String>(
-            "SELECT wasmer.new_instance(tests.wat_file($1), $2)",
+            "SELECT wasmer.new_instance(tests.wat2wasm($1), $2)",
             &[wat.into(), namespace.into()],
         )
         .unwrap()
@@ -134,11 +133,11 @@ mod tests {
     #[pg_test]
     fn namespace_is_an_existing_schema() {
         assert_eq!(
-            error_of("SELECT wasmer.new_instance('/nonexistent', 'MyNs')"),
+            error_of("SELECT wasmer.new_instance(''::bytea, 'MyNs')"),
             r#"wasmer.new_instance: schema "MyNs" does not exist"#
         );
         assert_eq!(
-            error_of("SELECT wasmer.new_instance('/nonexistent', NULL)"),
+            error_of("SELECT wasmer.new_instance(''::bytea, NULL)"),
             "wasmer.new_instance: namespace must not be NULL"
         );
         assert_eq!(
@@ -348,9 +347,9 @@ mod tests {
     }
 
     #[pg_test]
-    fn failed_load_returns_null_and_same_file_keeps_one_row() {
+    fn failed_load_returns_null_and_same_bytes_keep_one_row() {
         assert_eq!(
-            Spi::get_one::<String>("SELECT wasmer._new_instance('/nonexistent')"),
+            Spi::get_one::<String>("SELECT wasmer._new_instance('\\x00'::bytea)"),
             Ok(None)
         );
         let first = runtime::new_instance(TESTS_WASM);

@@ -11,7 +11,7 @@
   |---|---|
   | `CREATE EXTENSION wasm` | `CREATE EXTENSION wasmer` |
   | `wasm_init(text)` | removed, `CREATE EXTENSION wasmer` is the whole setup |
-  | `wasm_new_instance(text, text)` | `wasmer.new_instance(text, text)` |
+  | `wasm_new_instance(text, text)` | `wasmer.new_instance(bytea, text)`: takes the module's bytes, not its path |
   | `wasm.instances` | `wasmer.instances` |
   | `wasm.exported_functions` | `wasmer.exported_functions` |
 
@@ -98,9 +98,11 @@ END $$;
 ```
 
 Then, for each namespace, create its schema (`CREATE SCHEMA <namespace>`) and call
-`wasmer.new_instance` again with each of its modules.
+`wasmer.new_instance` again with each of its modules, e.g.
+`wasmer.new_instance(pg_read_binary_file('/path/to/module.wasm'), '<namespace>')`.
 
-Then update your own SQL: `wasm_new_instance` → `wasmer.new_instance`, `<namespace>_<export>(…)`
+Then update your own SQL: `wasm_new_instance('/path', …)` →
+`wasmer.new_instance(pg_read_binary_file('/path'), …)`, `<namespace>_<export>(…)`
 → `<namespace>.<export>(…)`, `wasm.instances` → `wasmer.instances`, `wasm.exported_functions` →
 `wasmer.exported_functions`, and delete any call to `wasm_init`. A namespace that is a reserved
 word, such as `limit`, now has to be quoted: `"limit".fits(…)`.
@@ -111,6 +113,11 @@ call them.
 
 ## Behaviour changes to be aware of
 
+- `wasmer.new_instance` takes the module as `bytea` and never reads files. Reading a module from
+  the server's filesystem now goes through `pg_read_binary_file`, which by default only superusers
+  and members of `pg_read_server_files` may call for a path outside the data directory. In 0.1.0
+  any role that could call `wasm_new_instance` made the server read any file it could.
+- `wasmer.instances` has no `wasm_file` column any more: only `id`.
 - A module that cannot be loaded still makes `wasmer.new_instance` return `NULL`, now with a
   `WARNING` that says why.
 - Exported functions can have up to 98 parameters (it was 10). One with more is listed in
