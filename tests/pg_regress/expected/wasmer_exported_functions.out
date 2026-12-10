@@ -44,9 +44,9 @@ SELECT pg_typeof(x) AS type, x FROM (SELECT test.string() AS x) AS T;
 (1 row)
 
 SELECT pg_typeof(x) AS type, x FROM (SELECT test.void() AS x) AS T;
-  type   | x 
----------+---
- integer |  
+ type | x 
+------+---
+ void | 
 (1 row)
 
 ROLLBACK;

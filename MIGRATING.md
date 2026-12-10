@@ -129,7 +129,11 @@ call them.
   NULL namespace, raises an error before the module is loaded; in 0.1.0 a NULL namespace failed
   only after loading.
 - `wasmer.instances` and `wasmer.exported_functions` are views, not foreign tables.
-- An exported function that returns more than one value is listed in `wasmer.exported_functions`
-  but gets no SQL function; `wasmer.new_instance` emits a `WARNING` for it.
+- An exported function that returns nothing now gets a function that `RETURNS void`; in 0.1.0 it
+  returned an `integer` that was always NULL.
+- An exported function that returns more than one value now gets a function with one `OUT`
+  parameter per value, `r0`, `r1`, …, which returns a record.
+- An exported function that returns `f32` or `f64` raises an error when called, as one that takes
+  them already did; in 0.1.0 it returned NULL.
 
 [pgrx]: https://github.com/pgcentralfoundation/pgrx

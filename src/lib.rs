@@ -77,7 +77,7 @@ mod tests {
     }
 
     /// Runs `sql` and returns the primary message of the ERROR it raises.
-    fn error_of(sql: &'static str) -> String {
+    fn error_of(sql: &str) -> String {
         use pg_sys::panic::CaughtError;
         PgTryBuilder::new(|| {
             Spi::run(sql).unwrap();
@@ -95,7 +95,7 @@ mod tests {
 
     fn sum_still_works() {
         let id = runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
-        assert_eq!(runtime::invoke_function(&id, "sum", &[1, 2]), Some(3));
+        assert_eq!(runtime::invoke_function_oneret(&id, "sum", &[1, 2]), 3);
         assert_eq!(blocked_signals(), 0);
     }
 
@@ -116,7 +116,10 @@ mod tests {
         assert_eq!(Spi::get_one::<i32>("SELECT test.sum(1, 2)"), Ok(Some(3)));
         assert_eq!(Spi::get_one::<i32>("SELECT test.arity_0()"), Ok(Some(42)));
         assert_eq!(Spi::get_one::<i64>("SELECT test.i64_i64(7)"), Ok(Some(7)));
-        assert_eq!(Spi::get_one::<i32>("SELECT test.void()"), Ok(None));
+        assert_eq!(
+            Spi::get_one::<String>("SELECT pg_typeof(test.void())::text"),
+            Ok(Some("void".into()))
+        );
         assert!(
             error_of("SELECT test.f32_f32(1)")
                 .ends_with("not supported yet by the Postgres extension.")
@@ -305,17 +308,114 @@ mod tests {
         sum_still_works();
     }
 
-    /// `RETURNS int4,int8` cannot be generated; such an export must not abort the whole load.
+    /// `RETURNS int4,int8` is not SQL: several results become OUT parameters `r0`, `r1`, …
     #[pg_test]
-    fn multi_value_export_is_skipped() {
+    fn multi_value_export_returns_a_record() {
         load(
             r#"(module (func (export "pair") (result i32 i64) i32.const 1 i64.const 2)
-                       (func (export "one") (result i32) i32.const 1))"#,
+                       (func (export "divmod") (param i32 i32) (result i32 i32)
+                         local.get 0 local.get 1 i32.div_s local.get 0 local.get 1 i32.rem_s))"#,
             "mv",
         );
-        assert_eq!(Spi::get_one::<i32>("SELECT mv.one()"), Ok(Some(1)));
         assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('mv.pair') IS NULL"),
+            Spi::get_two::<i32, i64>("SELECT r0, r1 FROM mv.pair()"),
+            Ok((Some(1), Some(2)))
+        );
+        assert_eq!(
+            Spi::get_one::<String>(
+                "SELECT format('%s %s', pg_typeof(r0), pg_typeof(r1)) FROM mv.pair()"
+            ),
+            Ok(Some("integer bigint".into()))
+        );
+        assert_eq!(
+            Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, 5)"),
+            Ok((Some(3), Some(2)))
+        );
+        assert_eq!(
+            Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, NULL)"),
+            Ok((None, None))
+        );
+    }
+
+    /// Each entry point takes only the exports with its number of results, and only integer
+    /// results; both are checked before the export runs.
+    #[pg_test]
+    fn result_count_and_type_are_checked() {
+        let id = load(
+            r#"(module (global $calls (mut i32) (i32.const 0))
+                 (func (export "none") global.get $calls i32.const 1 i32.add global.set $calls)
+                 (func (export "one") (result i32) global.get $calls)
+                 (func (export "two") (result i32 i32) global.get $calls global.get $calls)
+                 (func (export "float") (result f32) f32.const 1.5))"#,
+            "res",
+        );
+        let sql = |entry: &str, export: &str| {
+            format!(
+                "SELECT format('%s', wasmer._invoke_function_{entry}('{id}', '{export}', VARIADIC ARRAY[]::int8[]))"
+            )
+        };
+        let call = |entry: &str, export: &str| Spi::get_one::<String>(&sql(entry, export));
+        let error = |entry: &str, export: &str| error_of(&sql(entry, export));
+        let prefix = |export: &str| {
+            format!("Failed to call the `{export}` exported function of instance `{id}`: ")
+        };
+        for (entry, export, count, expected) in [
+            ("noret", "one", 1, 0),
+            ("noret", "two", 2, 0),
+            ("oneret", "none", 0, 1),
+            ("oneret", "two", 2, 1),
+        ] {
+            assert_eq!(
+                error(entry, export),
+                format!(
+                    "{}It returns {count} values, expected {expected}.",
+                    prefix(export)
+                )
+            );
+        }
+        assert_eq!(
+            error("oneret", "float"),
+            format!(
+                "{}Cannot call it because one of its results is a float (`f32` or `f64`), and it is not supported yet by the Postgres extension.",
+                prefix("float")
+            )
+        );
+        assert!(
+            error("multiret", "float").ends_with("not supported yet by the Postgres extension.")
+        );
+        // None of the refused calls ran `none`.
+        assert_eq!(call("oneret", "one"), Ok(Some("0".into())));
+        assert_eq!(call("noret", "none"), Ok(Some("".into())));
+        assert_eq!(call("oneret", "one"), Ok(Some("1".into())));
+        assert_eq!(call("multiret", "two"), Ok(Some("{1,1}".into())));
+        assert_eq!(call("multiret", "one"), Ok(Some("{1}".into())));
+        assert_eq!(call("multiret", "none"), Ok(Some("{}".into())));
+    }
+
+    /// OUT parameters count towards the 100 arguments of a Postgres function.
+    #[pg_test]
+    fn parameter_limit_counts_results() {
+        let params = |n: usize| "i32 ".repeat(n);
+        load(
+            &format!(
+                r#"(module (func (export "fits") (param {}) (result i32 i32 i32) local.get 0 local.get 1 local.get 96)
+                           (func (export "too_many") (param {}) (result i32 i32 i32 i32)
+                             i32.const 0 i32.const 0 i32.const 0 i32.const 0))"#,
+                params(97),
+                params(97)
+            ),
+            "outs",
+        );
+        let arguments = (1..=97)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            Spi::get_one::<i32>(&format!("SELECT r2 FROM outs.fits({arguments})")),
+            Ok(Some(97))
+        );
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regproc('outs.too_many') IS NULL"),
             Ok(Some(true))
         );
     }

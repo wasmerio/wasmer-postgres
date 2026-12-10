@@ -157,6 +157,13 @@ respectively map to `integer` and `bigint` in Postgres. Exported
 functions that take or return `f32` or `f64` are listed (as `numeric`)
 but calling them raises an error, and `v128` is not supported.
 
+An exported function that returns nothing becomes a function that
+returns `void`. One that returns several values gets one `OUT`
+parameter per value, named `r0`, `r1`, …, and returns a record: with
+an export `divmod(i32, i32) -> (i32, i32)`, `SELECT r0, r1 FROM
+ns.divmod(17, 5)` returns `3` and `2`. Postgres counts those `OUT`
+parameters towards its limit of 100 arguments per function.
+
 The namespace is used as is for the schema name, which is then quoted
 like any identifier: with the namespace `MyNs`, the function is
 `"MyNs".sum` and must be called with the double quotes. Lowercase
@@ -222,9 +229,6 @@ WHERE
   * Each instance reserves a large guarded region of virtual memory
     (several GiB, nothing of it resident until used). This is fine on
     64-bit Linux with the default overcommit settings.
-  * An exported function that returns more than one value is listed in
-    `wasmer.exported_functions`, but no SQL function is generated for
-    it.
   * WebAssembly modules that need imports (WASI for instance) cannot
     be instantiated.
 

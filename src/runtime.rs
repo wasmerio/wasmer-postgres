@@ -132,8 +132,15 @@ pub fn new_instance(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Messages are the 0.1.0 ones verbatim.
-pub fn invoke_function(instance_id: &str, function_name: &str, arguments: &[i64]) -> Option<i64> {
+/// Calls an export and returns its results, all of them `i32` or `i64`, exactly `expected_count`
+/// of them unless it is `None`: both are checked against the export's type before the call.
+/// Messages are the 0.1.0 ones verbatim, except for the result checks, which 0.1.0 did not have.
+fn call(
+    instance_id: &str,
+    function_name: &str,
+    arguments: &[i64],
+    expected_count: Option<usize>,
+) -> Vec<i64> {
     with_runtime(|rt| {
         let Some(info) = rt.instances.get_mut(instance_id) else {
             error!("Instance with ID `{instance_id}` isn't found.");
@@ -161,6 +168,23 @@ pub fn invoke_function(instance_id: &str, function_name: &str, arguments: &[i64]
                 ),
             });
         }
+        let result_count = ty.results().len();
+        if let Some(expected) = expected_count
+            && expected != result_count
+        {
+            error!(
+                "Failed to call the `{function_name}` exported function of instance `{instance_id}`: It returns {result_count} values, expected {expected}."
+            );
+        }
+        if ty
+            .results()
+            .iter()
+            .any(|r| !matches!(r, Type::I32 | Type::I64))
+        {
+            error!(
+                "Failed to call the `{function_name}` exported function of instance `{instance_id}`: Cannot call it because one of its results is a float (`f32` or `f64`), and it is not supported yet by the Postgres extension."
+            );
+        }
         // `RuntimeError`'s Display appends a multi-line wasm backtrace; `message()` is just the trap
         // text ("unreachable", "out of bounds memory access"), which is what belongs in an ERROR.
         let results = match function.call(&mut info.store, &values) {
@@ -170,12 +194,34 @@ pub fn invoke_function(instance_id: &str, function_name: &str, arguments: &[i64]
                 e.message()
             ),
         };
-        match &*results {
-            [Value::I32(v)] => Some(*v as i64),
-            [Value::I64(v)] => Some(*v),
-            _ => None,
-        }
+        results
+            .iter()
+            .map(|v| match v {
+                Value::I32(v) => i64::from(*v),
+                Value::I64(v) => *v,
+                _ => unreachable!("result types are checked before the call"),
+            })
+            .collect()
     })
+}
+
+/// For an export that returns nothing.
+pub fn invoke_function_noret(instance_id: &str, function_name: &str, arguments: &[i64]) {
+    call(instance_id, function_name, arguments, Some(0));
+}
+
+/// For an export that returns exactly one `i32` or `i64`.
+pub fn invoke_function_oneret(instance_id: &str, function_name: &str, arguments: &[i64]) -> i64 {
+    call(instance_id, function_name, arguments, Some(1))[0]
+}
+
+/// For an export that returns any number of `i32` or `i64`, all of them in order.
+pub fn invoke_function_multiret(
+    instance_id: &str,
+    function_name: &str,
+    arguments: &[i64],
+) -> Vec<i64> {
+    call(instance_id, function_name, arguments, None)
 }
 
 pub fn wasm_type_to_pg_type(ty: &Type) -> &'static str {
