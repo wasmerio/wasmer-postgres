@@ -45,28 +45,22 @@ BEGIN
         FROM wasmer.exported_functions
         WHERE instance_id = current_instance_id
     LOOP
-        -- Postgres functions take at most 100 arguments (FUNC_MAX_ARGS) and the wrapper passes two
-        -- more than it receives. Beyond that CREATE FUNCTION, or every later call, would fail.
-        IF exported_function.input_arity > 98 THEN
-            RAISE WARNING 'wasmer.new_instance: export `%` has more than 98 parameters, no function generated',
-                exported_function.name;
-            CONTINUE;
-        END IF;
-        -- Several results become OUT parameters, which count towards the same limit.
-        IF exported_function.output_arity > 1
-           AND exported_function.input_arity + exported_function.output_arity > 100 THEN
-            RAISE WARNING 'wasmer.new_instance: export `%` has more than 100 parameters and results together, no function generated',
+        -- Postgres functions take at most 100 parameters (FUNC_MAX_ARGS), OUT parameters included:
+        -- one per result when there are several. Beyond that CREATE FUNCTION would fail.
+        -- The parentheses matter: PL/pgSQL ends an IF condition at the first THEN outside them.
+        IF exported_function.input_arity
+           + (CASE WHEN exported_function.output_arity > 1 THEN exported_function.output_arity ELSE 0 END)
+           > 100 THEN
+            RAISE WARNING 'wasmer.new_instance: export `%` needs more than 100 parameters, no function generated',
                 exported_function.name;
             CONTINUE;
         END IF;
 
-        -- An empty array can only reach a VARIADIC parameter with the explicit keyword.
-        exported_function_generated_inputs :=
-            CASE WHEN exported_function.input_arity = 0 THEN ', VARIADIC ARRAY[]::int8[]' ELSE '' END;
-        FOR nth IN 1..exported_function.input_arity LOOP
-            exported_function_generated_inputs :=
-                exported_function_generated_inputs || format(', CAST($%s AS int8)', nth);
-        END LOOP;
+        -- The arguments reach the export as one array: `ARRAY[CAST($1 AS int8), …]::int8[]`.
+        exported_function_generated_inputs := format('ARRAY[%s]::int8[]', (
+            SELECT string_agg(format('CAST($%s AS int8)', nth), ', ' ORDER BY nth)
+            FROM generate_series(1, exported_function.input_arity) AS nth
+        ));
 
         -- The export name is arbitrary text from the module. It and the body it appears in are
         -- passed as quoted literals (%L), never spliced between dollar quotes: a name containing
@@ -76,7 +70,7 @@ BEGIN
             exported_function_returns := 'void';
             exported_function_body := format(
                 E'BEGIN\n' ||
-                E'    PERFORM wasmer._invoke_function_noret(%1$L, %2$L%3$s);\n' ||
+                E'    PERFORM wasmer._invoke_function_noret(%1$L, %2$L, %3$s);\n' ||
                 E'END;',
                 current_instance_id,                 -- 1
                 exported_function.name,              -- 2
@@ -88,7 +82,7 @@ BEGIN
                 E'DECLARE\n' ||
                 E'    output %1$s;\n' ||
                 E'BEGIN\n' ||
-                E'    SELECT wasmer._invoke_function_oneret(%2$L, %3$L%4$s) INTO STRICT output;\n' ||
+                E'    SELECT wasmer._invoke_function_oneret(%2$L, %3$L, %4$s) INTO STRICT output;\n' ||
                 E'    RETURN output;\n' ||
                 E'END;',
                 exported_function_returns,           -- 1
@@ -104,7 +98,7 @@ BEGIN
                 E'DECLARE\n' ||
                 E'    outputs int8[];\n' ||
                 E'BEGIN\n' ||
-                E'    SELECT wasmer._invoke_function_multiret(%1$L, %2$L%3$s) INTO STRICT outputs;\n',
+                E'    SELECT wasmer._invoke_function_multiret(%1$L, %2$L, %3$s) INTO STRICT outputs;\n',
                 current_instance_id,                 -- 1
                 exported_function.name,              -- 2
                 exported_function_generated_inputs   -- 3

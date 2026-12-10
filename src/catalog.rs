@@ -7,30 +7,26 @@ fn new_instance(module: &[u8]) -> Option<String> {
     runtime::new_instance(module)
 }
 
-/// The arguments of a VARIADIC call, or `None` if one of them is NULL: the `_invoke_function_*`
-/// functions are STRICT, but STRICT only sees the array datum, not its elements.
-fn arguments(arguments: VariadicArray<'_, i64>) -> Option<Vec<i64>> {
+/// The arguments, or `None` if one of them is NULL: the `_invoke_function_*` functions are STRICT,
+/// but STRICT only sees the array datum, not its elements.
+fn arguments(arguments: Array<'_, i64>) -> Option<Vec<i64>> {
     arguments.iter().collect()
 }
 
-/// SQL: wasmer._invoke_function_noret(text, text, VARIADIC bigint[]) RETURNS void STRICT
+/// SQL: wasmer._invoke_function_noret(text, text, bigint[]) RETURNS void STRICT
 #[pg_extern(name = "_invoke_function_noret")]
-fn invoke_function_noret(
-    instance_id: &str,
-    function_name: &str,
-    arguments: VariadicArray<'_, i64>,
-) {
+fn invoke_function_noret(instance_id: &str, function_name: &str, arguments: Array<'_, i64>) {
     if let Some(args) = self::arguments(arguments) {
         runtime::invoke_function_noret(instance_id, function_name, &args);
     }
 }
 
-/// SQL: wasmer._invoke_function_oneret(text, text, VARIADIC bigint[]) RETURNS bigint STRICT
+/// SQL: wasmer._invoke_function_oneret(text, text, bigint[]) RETURNS bigint STRICT
 #[pg_extern(name = "_invoke_function_oneret")]
 fn invoke_function_oneret(
     instance_id: &str,
     function_name: &str,
-    arguments: VariadicArray<'_, i64>,
+    arguments: Array<'_, i64>,
 ) -> Option<i64> {
     let args = self::arguments(arguments)?;
     Some(runtime::invoke_function_oneret(
@@ -40,12 +36,12 @@ fn invoke_function_oneret(
     ))
 }
 
-/// SQL: wasmer._invoke_function_multiret(text, text, VARIADIC bigint[]) RETURNS bigint[] STRICT
+/// SQL: wasmer._invoke_function_multiret(text, text, bigint[]) RETURNS bigint[] STRICT
 #[pg_extern(name = "_invoke_function_multiret")]
 fn invoke_function_multiret(
     instance_id: &str,
     function_name: &str,
-    arguments: VariadicArray<'_, i64>,
+    arguments: Array<'_, i64>,
 ) -> Option<Vec<i64>> {
     let args = self::arguments(arguments)?;
     Some(runtime::invoke_function_multiret(

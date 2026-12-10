@@ -239,27 +239,27 @@ mod tests {
         sum_still_works();
     }
 
-    /// 0.1.0 stopped at 10 parameters. The limit is now Postgres's own: 100 arguments per call,
-    /// two of which the generated function uses itself. An export beyond it is skipped.
+    /// 0.1.0 stopped at 10 parameters. The limit is now Postgres's own: 100 parameters per
+    /// function. An export beyond it is skipped.
     #[pg_test]
     fn parameter_limit() {
         let params = |n: usize| "i32 ".repeat(n);
         load(
             &format!(
-                r#"(module (func (export "fits") (param {}) (result i32) local.get 97)
-                           (func (export "too_many") (param {}) (result i32) local.get 98))"#,
-                params(98),
-                params(99)
+                r#"(module (func (export "fits") (param {}) (result i32) local.get 99)
+                           (func (export "too_many") (param {}) (result i32) local.get 100))"#,
+                params(100),
+                params(101)
             ),
             "params",
         );
-        let arguments = (1..=98)
+        let arguments = (1..=100)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
         assert_eq!(
             Spi::get_one::<i32>(&format!("SELECT params.fits({arguments})")),
-            Ok(Some(98))
+            Ok(Some(100))
         );
         assert_eq!(
             Spi::get_one::<bool>("SELECT to_regproc('params.too_many') IS NULL"),
@@ -351,7 +351,7 @@ mod tests {
         );
         let sql = |entry: &str, export: &str| {
             format!(
-                "SELECT format('%s', wasmer._invoke_function_{entry}('{id}', '{export}', VARIADIC ARRAY[]::int8[]))"
+                "SELECT format('%s', wasmer._invoke_function_{entry}('{id}', '{export}', ARRAY[]::int8[]))"
             )
         };
         let call = |entry: &str, export: &str| Spi::get_one::<String>(&sql(entry, export));

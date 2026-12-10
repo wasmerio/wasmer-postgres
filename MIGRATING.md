@@ -120,7 +120,7 @@ call them.
 - `wasmer.instances` has no `wasm_file` column any more: only `id`.
 - A module that cannot be loaded still makes `wasmer.new_instance` return `NULL`, now with a
   `WARNING` that says why.
-- Exported functions can have up to 98 parameters (it was 10). One with more is listed in
+- Exported functions can have up to 100 parameters (it was 10). One with more is listed in
   `wasmer.exported_functions` but gets no SQL function.
 - A namespace that needs quoting, such as `MyNs`, used to fail with a syntax error. It now names
   schema `"MyNs"`, whose functions have to be called with the double quotes, as in `"MyNs".sum(…)`.
