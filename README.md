@@ -56,7 +56,11 @@ it. `DROP EXTENSION wasmer` leaves that schema behind, empty.
 Only roles with `USAGE` on the `wasmer` schema can use the extension,
 and that includes calling the generated functions. At first that means
 superusers only. `GRANT USAGE ON SCHEMA wasmer TO some_role` lets
-`some_role` load any file the server can read as a module.
+`some_role` load any module it can send as `bytea`, run its code in
+the backend, and create functions in every schema where it has
+`CREATE`. The extension never reads files itself: reading a module
+from the server's filesystem still needs the privileges of
+`pg_read_binary_file`.
 
 To hack on the extension, `cargo pgrx init --pg18 download` builds a
 private Postgres, and `just run` starts it and opens a `psql` shell
