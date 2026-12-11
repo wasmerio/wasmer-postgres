@@ -180,9 +180,32 @@ The namespace is used as is for the schema name, which is then quoted
 like any identifier: with the namespace `MyNs`, the function is
 `"MyNs".sum` and must be called with the double quotes. Lowercase
 namespaces avoid that. The same goes for export names that are not
-plain lowercase identifiers. Loading a module into a namespace again
-replaces the functions of the exports it shares with the previous
-module and keeps the others.
+plain lowercase identifiers.
+
+Each export becomes a `CREATE OR REPLACE FUNCTION` in the namespace's
+schema, so give the namespace a schema of its own: `wasmer.new_instance`
+does not check what is already there.
+
+  * A function with the same name and argument types is replaced,
+    whoever created it, without a warning. It keeps its owner and
+    privileges. Loading a module into a namespace again replaces the
+    functions of the exports it shares with the previous module this
+    way.
+  * Postgres refuses the replacement when that function returns another
+    type (or has other `OUT` parameters), or names its parameters. Then
+    `wasmer.new_instance` fails with `cannot change return type of
+    existing function` or `cannot change name of input parameter`,
+    after the module has been compiled, and creates none of the
+    functions. That includes reloading a module whose export now
+    returns another type. `DROP FUNCTION` the old function first, as
+    the error's hint says. The module stays loaded in the connection.
+  * Nothing is ever dropped. A function with the same name but other
+    argument types stays next to the new one, as an overload, and so do
+    the functions of exports that the new module no longer has. They
+    keep calling the previous module, and fail with ``Instance with ID
+    `…` isn't found`` in any connection where it is not loaded. Drop
+    them yourself, or load each new version of a module into a fresh
+    schema.
 
 [download-simple-wasm]: https://github.com/wasmerio/wasmer-postgres/blob/master/examples/simple.wasm
 
