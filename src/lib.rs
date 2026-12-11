@@ -1,6 +1,7 @@
 use pgrx::prelude::*;
 
 mod catalog;
+mod modules;
 mod runtime;
 mod sql;
 
@@ -63,6 +64,13 @@ mod tests {
         let _store = wasmer::Store::new(wasmer::Engine::default());
         // SAFETY: raising a signal whose handler Postgres installed.
         unsafe { libc::raise(libc::SIGFPE) };
+    }
+
+    /// Unloads every instance of this backend, so that the next call behaves as in a new
+    /// connection.
+    #[pg_extern]
+    fn forget_instances() {
+        runtime::forget_instances();
     }
 
     /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it. Returns the
@@ -429,6 +437,111 @@ mod tests {
         );
     }
 
+    /// A module is registered when it is loaded, and another connection loads it on the first
+    /// call to one of its functions. Its state starts afresh there: instances are per connection.
+    #[pg_test]
+    fn registered_modules_load_on_first_call() {
+        let id = load(
+            r#"(module (global $calls (mut i32) (i32.const 0))
+                 (func (export "bump") (result i32)
+                   global.get $calls i32.const 1 i32.add global.set $calls global.get $calls))"#,
+            "lazy",
+        );
+        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(1)));
+        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(2)));
+        assert_eq!(
+            Spi::get_one::<String>("SELECT format('%s %s', id, size > 0) FROM wasmer.modules"),
+            Ok(Some(format!("{id} t")))
+        );
+
+        Spi::run("SELECT tests.forget_instances()").unwrap();
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(1)));
+        assert_eq!(
+            Spi::get_one::<String>("SELECT id::text FROM wasmer.instances"),
+            Ok(Some(id))
+        );
+
+        // Loading the same module into another namespace keeps the one row.
+        Spi::run("CREATE SCHEMA lazier").unwrap();
+        Spi::run("SELECT wasmer.new_instance(module, 'lazier') FROM wasmer._modules").unwrap();
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
+            Ok(Some(1))
+        );
+    }
+
+    /// Only the extension touches `wasmer._modules`. A role with `USAGE` registers modules and gets
+    /// them loaded in a new connection, but cannot read or change the table. The
+    /// load runs as the table's owner, so a hostile `search_path` must not reach it: here a
+    /// `uuid = uuid` operator that comes before the built-in one.
+    #[pg_test]
+    fn registered_modules_are_private() {
+        Spi::run("CREATE ROLE wasmer_user").unwrap();
+        Spi::run("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user").unwrap();
+        Spi::run("CREATE SCHEMA mine AUTHORIZATION wasmer_user").unwrap();
+        Spi::run("CREATE SCHEMA hostile").unwrap();
+        Spi::run(
+            "CREATE FUNCTION hostile.uuid_eq(uuid, uuid) RETURNS bool LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'hijacked as %', current_user; END $$",
+        )
+        .unwrap();
+        Spi::run(
+            "CREATE OPERATOR hostile.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = hostile.uuid_eq)",
+        )
+        .unwrap();
+        Spi::run("GRANT USAGE ON SCHEMA hostile TO wasmer_user").unwrap();
+
+        Spi::run("SET LOCAL ROLE wasmer_user").unwrap();
+        Spi::run(
+            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#,
+        )
+        .unwrap();
+        assert_eq!(
+            error_of("SELECT count(*) FROM wasmer._modules"),
+            "permission denied for table _modules"
+        );
+        assert_eq!(
+            error_of("DELETE FROM wasmer._modules"),
+            "permission denied for table _modules"
+        );
+
+        Spi::run("SET LOCAL search_path = hostile, pg_catalog").unwrap();
+        Spi::run("SELECT tests.forget_instances()").unwrap();
+        assert_eq!(Spi::get_one::<i32>("SELECT mine.one()"), Ok(Some(1)));
+        assert_eq!(
+            Spi::get_one::<String>("SELECT current_user::pg_catalog.text"),
+            Ok(Some("wasmer_user".into()))
+        );
+    }
+
+    /// The bytes of a registered module must hash to its id, or they are never run; an id that was
+    /// never registered is not found, as before.
+    #[pg_test]
+    fn registered_module_must_match_its_id() {
+        let id = load(
+            r#"(module (func (export "one") (result i32) i32.const 1))"#,
+            "tampered",
+        );
+        Spi::run(
+            r#"UPDATE wasmer._modules SET module = tests.wat2wasm('(module (func (export "one") (result i32) i32.const 2))')"#,
+        )
+        .unwrap();
+        Spi::run("SELECT tests.forget_instances()").unwrap();
+        assert_eq!(
+            error_of("SELECT tampered.one()"),
+            format!("The module registered for instance `{id}` does not match its ID.")
+        );
+        Spi::run("DELETE FROM wasmer._modules").unwrap();
+        assert_eq!(
+            error_of("SELECT tampered.one()"),
+            format!("Instance with ID `{id}` isn't found.")
+        );
+    }
+
     /// Neither `wasmer.new_instance` nor the functions it generates resolve anything through the
     /// caller's `search_path`. Here it holds a `cardinality(text[])`, which a call on `text[]`
     /// prefers to the polymorphic built-in even when `pg_catalog` comes first, and, ahead of
@@ -621,6 +734,10 @@ mod tests {
         }
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
             Ok(Some(0))
         );
     }

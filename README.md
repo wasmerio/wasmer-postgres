@@ -107,6 +107,18 @@ It returns the ID of the new instance, a `uuid`. A module that is not valid
 WebAssembly, or that cannot be instantiated (because it needs imports,
 or its start function traps), raises an error that says why.
 
+The module is also registered in the database, so the generated
+functions work in every connection: a connection that has not loaded
+the module yet loads it on the first call to one of them, which then
+takes the time of a compile. Registering is part of the transaction,
+like the creation of the functions: if it rolls back, other connections
+never see the module. `pg_dump` includes the registered modules, so the
+functions keep working after a restore.
+
+Each connection still runs its own instance of the module, with its
+own memory and globals: state that a call leaves in the instance is
+not shared between connections, and is lost when the connection ends.
+
 The extension never reads files. A module that is on the database
 server can be read with `pg_read_binary_file`, which by default only
 superusers and members of `pg_read_server_files` may call for a path
@@ -202,21 +214,29 @@ does not check what is already there.
   * Nothing is ever dropped. A function with the same name but other
     argument types stays next to the new one, as an overload, and so do
     the functions of exports that the new module no longer has. They
-    keep calling the previous module, and fail with ``Instance with ID
-    `…` isn't found`` in any connection where it is not loaded. Drop
-    them yourself, or load each new version of a module into a fresh
+    keep calling the previous module, which stays registered. Drop them
+    yourself, or load each new version of a module into a fresh
     schema.
 
 [download-simple-wasm]: https://github.com/wasmerio/wasmer-postgres/blob/master/examples/simple.wasm
 
 ## Inspect a WebAssembly instance
 
-The extension provides two views, also in the `wasmer` schema:
+The extension provides three views, also in the `wasmer` schema:
 
-  * `wasmer.instances` has the `id` column, for the instance ID (a
-    `uuid` derived from a hash of the module's bytes),
+  * `wasmer.modules` lists the registered modules, for every
+    connection: `id` (the instance ID) and `size` (in bytes). A module
+    has one row, however many namespaces it was loaded into. The modules
+    themselves are in a table that only the extension reads and writes,
+    as the role that created it: nobody else can read the bytes of a
+    module, or change them behind its ID. A module whose bytes do not
+    match its ID anyway is never loaded.
+  * `wasmer.instances` has the `id` column, for the instances that
+    this connection has loaded (the ID is a `uuid` derived from a hash
+    of the module's bytes),
   * `wasmer.exported_functions` has the `instance_id`, `name`,
-    `inputs` and `outputs` columns, respectively for the instance ID
+    `inputs` and `outputs` columns, for the instances that this
+    connection has loaded, respectively for the instance ID
     of the exported function, its name, its input types and its output
     types. The types are `text[]` arrays of Postgres type names, one
     element per parameter or result, in order; an export without
@@ -253,10 +273,13 @@ WHERE
 ## Limitations
 
   * An instance lives in the memory of the connection (the Postgres
-    backend process) that created it. Another connection does not see
-    it, and calling a generated function there raises ``Instance with
-    ID `…` isn't found``, until `wasmer.new_instance` is called in
-    that connection too.
+    backend process) that loaded it, and every connection that calls
+    a module's functions compiles and loads its own instance. Memory
+    use grows with the number of such connections, about nine times
+    the size of the module each.
+  * Nothing unregisters a module yet. Dropping its functions and
+    schema leaves it in `wasmer.modules`; a superuser can delete it
+    from `wasmer._modules`.
   * WebAssembly code cannot be cancelled or timed out: a query cancel
     or a `statement_timeout` only takes effect once the exported
     function has returned. The same holds while a module is being

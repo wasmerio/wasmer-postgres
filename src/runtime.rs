@@ -89,8 +89,17 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), CompileError> {
     Ok((engine, module))
 }
 
+/// The id of the instance of a module: a UUIDv5 of the BLAKE3 hash of its bytes, so the same bytes
+/// always give the same id, in every backend.
+pub fn instance_id(bytes: &[u8]) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        blake3::hash(bytes).to_hex().as_bytes(),
+    )
+}
+
 /// Everything that can fail happens here, outside the RefCell borrow.
-fn load(bytes: &[u8]) -> Result<(Uuid, InstanceInfo), (PgSqlErrorCode, String)> {
+fn load(bytes: &[u8]) -> Result<InstanceInfo, (PgSqlErrorCode, String)> {
     let (engine, module) = compile(bytes).map_err(|e| {
         (
             PgSqlErrorCode::ERRCODE_INVALID_BINARY_REPRESENTATION,
@@ -108,38 +117,56 @@ fn load(bytes: &[u8]) -> Result<(Uuid, InstanceInfo), (PgSqlErrorCode, String)> 
             format!("cannot instantiate the module: {e}"),
         )
     })?;
-    let id = Uuid::new_v5(
-        &Uuid::NAMESPACE_OID,
-        blake3::hash(bytes).to_hex().as_bytes(),
-    );
-    Ok((
-        id,
-        InstanceInfo {
-            engine,
-            store,
-            module,
-            instance,
-        },
-    ))
+    Ok(InstanceInfo {
+        engine,
+        store,
+        module,
+        instance,
+    })
 }
 
-/// Loads a module and returns its instance id, or raises an ERROR saying why it cannot: an invalid
-/// module is `invalid_binary_representation`, one that fails to instantiate (imports, a trap in
-/// its start function) is `external_routine_exception`. Same hash ⇒ same id ⇒ the entry is
-/// replaced and the old InstanceInfo (code, memory, VM instance) is dropped, after the borrow is
-/// released.
-pub fn new_instance(bytes: &[u8]) -> Uuid {
+/// Loads `bytes` as the instance `id` of this backend, or raises an ERROR whose message starts
+/// with `prefix`: an invalid module is `invalid_binary_representation`, one that fails to
+/// instantiate (imports, a trap in its start function) is `external_routine_exception`. An
+/// instance already loaded under `id` is replaced, and the old InstanceInfo (code, memory, VM
+/// instance) is dropped after the borrow is released.
+fn load_as(id: Uuid, bytes: &[u8], prefix: &str) {
     match load(bytes) {
-        Ok((id, info)) => {
+        Ok(info) => {
             let replaced = with_runtime(|rt| rt.instances.insert(id, info));
             drop(replaced);
-            id
         }
         // outside with_runtime, like every ERROR that does not need the map
         Err((code, msg)) => {
-            ereport!(ERROR, code, format!("wasmer.new_instance: {msg}"));
+            ereport!(ERROR, code, format!("{prefix}{msg}"));
         }
     }
+}
+
+/// Loads a module and returns its instance id (see `load_as` for the errors).
+pub fn new_instance(bytes: &[u8]) -> Uuid {
+    let id = instance_id(bytes);
+    load_as(id, bytes, "wasmer.new_instance: ");
+    id
+}
+
+/// Loads, in this backend, the module that another backend (or an earlier session) registered
+/// under `id`. The caller has checked that `id` is the id of `bytes`.
+pub fn load_registered(id: Uuid, bytes: &[u8]) {
+    debug_assert_eq!(id, instance_id(bytes));
+    load_as(id, bytes, &format!("Cannot load instance `{id}`: "));
+}
+
+/// Whether this backend has loaded the instance `id`.
+pub fn is_loaded(id: Uuid) -> bool {
+    with_runtime(|rt| rt.instances.contains_key(&id))
+}
+
+/// Unloads every instance, as if the backend had just started. Test helper.
+#[cfg(any(test, feature = "pg_test"))]
+pub fn forget_instances() {
+    let forgotten = with_runtime(|rt| std::mem::take(&mut rt.instances));
+    drop(forgotten);
 }
 
 /// Calls an export and returns its results, all of them `i32` or `i64`, exactly `expected_count`

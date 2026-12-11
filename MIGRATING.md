@@ -101,7 +101,9 @@ END $$;
 
 Then, for each namespace, create its schema (`CREATE SCHEMA <namespace>`) and call
 `wasmer.new_instance` again with each of its modules, e.g.
-`wasmer.new_instance(pg_read_binary_file('/path/to/module.wasm'), '<namespace>')`.
+`wasmer.new_instance(pg_read_binary_file('/path/to/module.wasm'), '<namespace>')`. Once is enough:
+the module is registered for every connection, and code that loaded modules at the start of each
+connection can stop doing so.
 
 Then update your own SQL: `wasm_new_instance('/path', …)` →
 `wasmer.new_instance(pg_read_binary_file('/path'), …)`, `<namespace>_<export>(…)`
@@ -133,6 +135,13 @@ call them.
 - The schema of a namespace must exist before `wasmer.new_instance` uses it. A missing schema, or a
   NULL namespace, raises an error before the module is loaded; in 0.1.0 a NULL namespace failed
   only after loading.
+- A loaded module is registered in the database (`wasmer.modules`), and its generated functions
+  work in every connection: one that has not loaded the module loads it on first use. In 0.1.0
+  they failed with ``Instance with ID `…` isn't found`` until the module was loaded again in that
+  connection. `wasmer.instances` and `wasmer.exported_functions` still list only what the current
+  connection has loaded.
+- `pg_dump` includes the registered modules, so the generated functions keep working after a
+  restore without loading the modules again.
 - `wasmer.instances` and `wasmer.exported_functions` are views, not foreign tables.
 - `wasmer.exported_functions.inputs` and `outputs` are `text[]` arrays, `{int4,int8}`, instead of
   comma-separated text, `int4,int8`. `array_to_string(inputs, ',')` gives the old form.

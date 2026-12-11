@@ -13,3 +13,4 @@ SELECT sigfpe.sum(40, 2);
 SELECT tests.thread_count();
 DROP FUNCTION sigfpe.boom(), sigfpe.sum(integer, integer);
 DROP SCHEMA sigfpe;
+DELETE FROM wasmer._modules WHERE namespace = 'sigfpe';

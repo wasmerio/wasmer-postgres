@@ -5,10 +5,22 @@ CREATE VIEW wasmer.instances AS
     SELECT id FROM wasmer._instances();
 CREATE VIEW wasmer.exported_functions AS
     SELECT instance_id, name, inputs, outputs FROM wasmer._exported_functions();
+-- Every module loaded with wasmer.new_instance, so that any backend can load it on the first call
+-- to one of its functions (src/modules.rs). It grants nothing: only the extension reads and
+-- writes it, as its owner, so that the bytes behind an id never change. Users see wasmer.modules.
+-- pg_dump includes its rows, so the generated functions keep working after a restore.
+CREATE TABLE wasmer._modules (
+    id uuid PRIMARY KEY,     -- derived from a hash of `module`, checked again on every load
+    module bytea NOT NULL    -- the wasm bytes, never compiled code
+);
+SELECT pg_catalog.pg_extension_config_dump('wasmer._modules', '');
+CREATE VIEW wasmer.modules AS
+    SELECT id, pg_catalog.octet_length(module) AS size FROM wasmer._modules;
+
 -- A view grants nothing to PUBLIC by default, unlike a function. USAGE on schema wasmer is what
 -- decides who may use the extension; without these, wasmer.new_instance (which reads
 -- wasmer.exported_functions) works for superusers only.
-GRANT SELECT ON wasmer.instances, wasmer.exported_functions TO PUBLIC;
+GRANT SELECT ON wasmer.instances, wasmer.exported_functions, wasmer.modules TO PUBLIC;
 
 -- Loads a module from its bytes and creates one function per export, `<namespace>.<export>`, in
 -- the schema named `namespace`, which must exist. The extension never reads files: a caller that
@@ -42,7 +54,8 @@ BEGIN
                   HINT = format('Create it first: CREATE SCHEMA %I;', namespace);
     END IF;
 
-    -- Raises an ERROR when the module cannot be compiled or instantiated.
+    -- Raises an ERROR when the module cannot be compiled or instantiated. Registers it in
+    -- wasmer._modules for the other backends.
     current_instance_id := wasmer._new_instance(module);
 
     FOR exported_function IN

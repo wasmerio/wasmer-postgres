@@ -1,9 +1,9 @@
 use pgrx::prelude::*;
 
-use crate::runtime;
+use crate::{modules, runtime};
 
 /// The extension keeps ids as `uuid::Uuid`; SQL sees them as `uuid`.
-fn to_sql(id: uuid::Uuid) -> pgrx::Uuid {
+pub(crate) fn to_sql(id: uuid::Uuid) -> pgrx::Uuid {
     pgrx::Uuid::from_bytes(id.into_bytes())
 }
 
@@ -11,9 +11,12 @@ fn from_sql(id: pgrx::Uuid) -> uuid::Uuid {
     uuid::Uuid::from_bytes(*id)
 }
 
+/// Loads `module` in this backend and registers it for every other one.
 #[pg_extern(name = "_new_instance")]
 fn new_instance(module: &[u8]) -> pgrx::Uuid {
-    to_sql(runtime::new_instance(module))
+    let id = runtime::new_instance(module);
+    modules::register(id, module);
+    to_sql(id)
 }
 
 /// The arguments, or `None` if one of them is NULL: the `_invoke_function_*` functions are STRICT,
@@ -26,7 +29,9 @@ fn arguments(arguments: Array<'_, i64>) -> Option<Vec<i64>> {
 #[pg_extern(name = "_invoke_function_noret")]
 fn invoke_function_noret(instance_id: pgrx::Uuid, function_name: &str, arguments: Array<'_, i64>) {
     if let Some(args) = self::arguments(arguments) {
-        runtime::invoke_function_noret(from_sql(instance_id), function_name, &args);
+        let id = from_sql(instance_id);
+        modules::ensure_loaded(id);
+        runtime::invoke_function_noret(id, function_name, &args);
     }
 }
 
@@ -38,11 +43,9 @@ fn invoke_function_oneret(
     arguments: Array<'_, i64>,
 ) -> Option<i64> {
     let args = self::arguments(arguments)?;
-    Some(runtime::invoke_function_oneret(
-        from_sql(instance_id),
-        function_name,
-        &args,
-    ))
+    let id = from_sql(instance_id);
+    modules::ensure_loaded(id);
+    Some(runtime::invoke_function_oneret(id, function_name, &args))
 }
 
 /// SQL: wasmer._invoke_function_multiret(uuid, text, bigint[]) RETURNS bigint[] STRICT
@@ -53,11 +56,9 @@ fn invoke_function_multiret(
     arguments: Array<'_, i64>,
 ) -> Option<Vec<i64>> {
     let args = self::arguments(arguments)?;
-    Some(runtime::invoke_function_multiret(
-        from_sql(instance_id),
-        function_name,
-        &args,
-    ))
+    let id = from_sql(instance_id);
+    modules::ensure_loaded(id);
+    Some(runtime::invoke_function_multiret(id, function_name, &args))
 }
 
 #[pg_extern(name = "_instances")]

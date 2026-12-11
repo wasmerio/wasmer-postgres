@@ -1,0 +1,93 @@
+//! The modules registered with `wasmer.new_instance`, kept in table `wasmer._modules` so that every
+//! backend can load them on the first call to one of their functions.
+//!
+//! The table grants nothing to anyone: its rows are read and written only here, as the table's
+//! owner (the role that created the extension). That keeps it consistent with the instance ids and
+//! the generated functions: no user can change the bytes behind an id, or remove a module whose
+//! functions are still there. A user sees the metadata through the view `wasmer.modules`.
+//!
+//! Nothing here may run inside `runtime::with_runtime`: SPI can raise an ERROR.
+
+use pgrx::prelude::*;
+use uuid::Uuid;
+
+use crate::{catalog::to_sql, runtime};
+
+/// Runs as the owner of `wasmer._modules` until dropped, then as before.
+///
+/// Like Postgres's own `SECURITY DEFINER` handling, with `SECURITY_RESTRICTED_OPERATION`. The
+/// queries run with the caller's `search_path` and the owner's rights, so they qualify every
+/// name, operators included. Dropping restores the user on Rust unwinding too; an ERROR that
+/// aborts the (sub)transaction restores it in Postgres as well.
+struct AsTableOwner {
+    user: pg_sys::Oid,
+    context: i32,
+}
+
+impl AsTableOwner {
+    fn new() -> Self {
+        let owner = Spi::get_one::<pg_sys::Oid>(
+            "SELECT relowner FROM pg_catalog.pg_class \
+             WHERE oid OPERATOR(pg_catalog.=) 'wasmer._modules'::pg_catalog.regclass",
+        )
+        .unwrap_or_else(|e| error!("cannot find the owner of wasmer._modules: {e}"))
+        .unwrap_or_else(|| error!("cannot find the owner of wasmer._modules"));
+        let mut user = pg_sys::InvalidOid;
+        let mut context = 0;
+        // SAFETY: plain reads and writes of the backend's current user and security context.
+        unsafe {
+            pg_sys::GetUserIdAndSecContext(&mut user, &mut context);
+            pg_sys::SetUserIdAndSecContext(
+                owner,
+                context
+                    | (pg_sys::SECURITY_LOCAL_USERID_CHANGE | pg_sys::SECURITY_RESTRICTED_OPERATION)
+                        as i32,
+            );
+        }
+        Self { user, context }
+    }
+}
+
+impl Drop for AsTableOwner {
+    fn drop(&mut self) {
+        // SAFETY: restores what `new` saved.
+        unsafe { pg_sys::SetUserIdAndSecContext(self.user, self.context) };
+    }
+}
+
+/// Records `module`, whose instance id is `id`. Loading the same module again keeps the row.
+pub fn register(id: Uuid, module: &[u8]) {
+    let _as_owner = AsTableOwner::new();
+    Spi::run_with_args(
+        "INSERT INTO wasmer._modules (id, module) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING",
+        &[to_sql(id).into(), module.into()],
+    )
+    .unwrap_or_else(|e| error!("cannot register the module of instance `{id}`: {e}"));
+}
+
+/// The bytes of the module registered under `id`, if any.
+fn registered_module(id: Uuid) -> Option<Vec<u8>> {
+    let _as_owner = AsTableOwner::new();
+    // A scalar subquery: one row, NULL when there is no module.
+    Spi::get_one_with_args::<Vec<u8>>(
+        "SELECT (SELECT module FROM wasmer._modules WHERE id OPERATOR(pg_catalog.=) $1)",
+        &[to_sql(id).into()],
+    )
+    .unwrap_or_else(|e| error!("cannot read the module of instance `{id}`: {e}"))
+}
+
+/// Makes sure this backend has loaded instance `id`, loading its registered module if it has not.
+/// An id that was never registered is left to the caller, which reports it as not found.
+pub fn ensure_loaded(id: Uuid) {
+    if runtime::is_loaded(id) {
+        return;
+    }
+    let Some(module) = registered_module(id) else {
+        return;
+    };
+    // Only a superuser can change the table; still, never run bytes under an id they do not have.
+    if runtime::instance_id(&module) != id {
+        error!("The module registered for instance `{id}` does not match its ID.");
+    }
+    runtime::load_registered(id, &module);
+}
