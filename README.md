@@ -103,6 +103,10 @@ must be used. It has two arguments:
      SQL. It must already exist; `wasmer.new_instance` raises an error
      before loading anything otherwise.
 
+It returns the ID of the new instance. A module that is not valid
+WebAssembly, or that cannot be instantiated (because it needs imports,
+or its start function traps), raises an error that says why.
+
 The extension never reads files. A module that is on the database
 server can be read with `pg_read_binary_file`, which by default only
 superusers and members of `pg_read_server_files` may call for a path

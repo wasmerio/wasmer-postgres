@@ -73,7 +73,7 @@ mod tests {
             &[wat.into(), namespace.into()],
         )
         .unwrap()
-        .expect("module loads")
+        .expect("wasmer.new_instance never returns NULL")
     }
 
     /// Runs `sql` and returns the primary message of the ERROR it raises.
@@ -94,7 +94,7 @@ mod tests {
     }
 
     fn sum_still_works() {
-        let id = runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
+        let id = runtime::new_instance(TESTS_WASM);
         assert_eq!(runtime::invoke_function_oneret(&id, "sum", &[1, 2]), 3);
         assert_eq!(blocked_signals(), 0);
     }
@@ -166,7 +166,7 @@ mod tests {
     #[pg_test]
     fn compile_leaves_no_thread() {
         assert_eq!(thread_count(), 1);
-        runtime::new_instance(TESTS_WASM).expect("tests.wasm loads");
+        runtime::new_instance(TESTS_WASM);
         // wasmer's per-compile pool thread exits on its own shortly after the compile
         for _ in 0..100 {
             if thread_count() == 1 {
@@ -456,12 +456,48 @@ mod tests {
         );
     }
 
+    /// A module that cannot be loaded is an ERROR with a SQLSTATE that says which step failed, and
+    /// it leaves no instance behind.
     #[pg_test]
-    fn failed_load_returns_null_and_same_bytes_keep_one_row() {
-        assert_eq!(
-            Spi::get_one::<String>("SELECT wasmer._new_instance('\\x00'::bytea)"),
-            Ok(None)
+    fn failed_load_raises() {
+        Spi::run("CREATE SCHEMA failed").unwrap();
+        assert!(
+            error_of("SELECT wasmer.new_instance('\\x00'::bytea, 'failed')")
+                .starts_with("wasmer.new_instance: cannot compile the module: ")
         );
+        assert!(
+            error_of(
+                r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (import "env" "f" (func)))'), 'failed')"#
+            )
+            .starts_with("wasmer.new_instance: cannot instantiate the module: ")
+        );
+        assert_eq!(
+            error_of("SELECT wasmer.new_instance(NULL, 'failed')"),
+            "wasmer.new_instance: module must not be NULL"
+        );
+        // An exception block only catches its own SQLSTATE: any other one fails the test.
+        for (module, sqlstate) in [
+            ("'\\x00'::bytea", "invalid_binary_representation"),
+            (
+                r#"tests.wat2wasm('(module (func $s unreachable) (start $s))')"#,
+                "external_routine_exception",
+            ),
+            ("NULL", "null_value_not_allowed"),
+        ] {
+            Spi::run(&format!(
+                "DO $$ BEGIN PERFORM wasmer.new_instance({module}, 'failed'); \
+                 EXCEPTION WHEN {sqlstate} THEN NULL; END $$"
+            ))
+            .unwrap();
+        }
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+    }
+
+    #[pg_test]
+    fn same_bytes_keep_one_row() {
         let first = runtime::new_instance(TESTS_WASM);
         assert_eq!(first, runtime::new_instance(TESTS_WASM));
         assert_eq!(

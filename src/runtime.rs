@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::BTreeMap, num::NonZero, sync::Once};
 
-use pgrx::prelude::*; // error!, warning!
+use pgrx::prelude::*; // error!, ereport!
 use uuid::Uuid;
 use wasmer::{
     CompileError, Engine, ExternType, Imports, Instance, Module, Store, Type, Value, sys::Cranelift,
@@ -90,15 +90,24 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), CompileError> {
 }
 
 /// Everything that can fail happens here, outside the RefCell borrow.
-fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), String> {
-    let (engine, module) = compile(bytes).map_err(|e| format!("cannot compile the module: {e}"))?;
+fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), (PgSqlErrorCode, String)> {
+    let (engine, module) = compile(bytes).map_err(|e| {
+        (
+            PgSqlErrorCode::ERRCODE_INVALID_BINARY_REPRESENTATION,
+            format!("cannot compile the module: {e}"),
+        )
+    })?;
     // The first `Store` installs wasmer's signal handlers, once per process. That must never
     // happen in the postmaster: every backend installs its own SIGFPE handler over the inherited
     // one, while wasmer's once-per-process guard would say its handler is still in place.
     debug_assert!(unsafe { pg_sys::MyProcPid != pg_sys::PostmasterPid });
     let mut store = Store::new(engine.clone());
-    let instance = Instance::new(&mut store, &module, &Imports::new())
-        .map_err(|e| format!("cannot instantiate the module: {e}"))?;
+    let instance = Instance::new(&mut store, &module, &Imports::new()).map_err(|e| {
+        (
+            PgSqlErrorCode::ERRCODE_EXTERNAL_ROUTINE_EXCEPTION,
+            format!("cannot instantiate the module: {e}"),
+        )
+    })?;
     let id = Uuid::new_v5(
         &Uuid::NAMESPACE_OID,
         blake3::hash(bytes).to_hex().as_bytes(),
@@ -116,18 +125,21 @@ fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), String> {
     ))
 }
 
-/// Parity: NULL on any failure, never an ERROR. Same hash ⇒ same id ⇒ the entry is replaced and the
-/// old InstanceInfo (code, memory, VM instance) is dropped, after the borrow is released.
-pub fn new_instance(bytes: &[u8]) -> Option<String> {
+/// Loads a module and returns its instance id, or raises an ERROR saying why it cannot: an invalid
+/// module is `invalid_binary_representation`, one that fails to instantiate (imports, a trap in
+/// its start function) is `external_routine_exception`. Same hash ⇒ same id ⇒ the entry is
+/// replaced and the old InstanceInfo (code, memory, VM instance) is dropped, after the borrow is
+/// released.
+pub fn new_instance(bytes: &[u8]) -> String {
     match load(bytes) {
         Ok((id, info)) => {
             let replaced = with_runtime(|rt| rt.instances.insert(id.clone(), info));
             drop(replaced);
-            Some(id)
+            id
         }
-        Err(msg) => {
-            warning!("wasmer._new_instance: {msg}"); // deliberately outside with_runtime
-            None
+        // outside with_runtime, like every ERROR that does not need the map
+        Err((code, msg)) => {
+            ereport!(ERROR, code, format!("wasmer.new_instance: {msg}"));
         }
     }
 }

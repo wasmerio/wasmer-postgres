@@ -3,7 +3,7 @@ use pgrx::prelude::*;
 use crate::runtime;
 
 #[pg_extern(name = "_new_instance")]
-fn new_instance(module: &[u8]) -> Option<String> {
+fn new_instance(module: &[u8]) -> String {
     runtime::new_instance(module)
 }
 

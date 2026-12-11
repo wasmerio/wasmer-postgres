@@ -20,6 +20,10 @@ DECLARE
 BEGIN
     -- Checked before loading, so that a wrong namespace costs no compilation and fails even for a
     -- module without exports. The name is compared as is: `MyNs` is the schema "MyNs".
+    IF module IS NULL THEN
+        RAISE EXCEPTION 'wasmer.new_instance: module must not be NULL'
+            USING ERRCODE = 'null_value_not_allowed';
+    END IF;
     IF namespace IS NULL THEN
         RAISE EXCEPTION 'wasmer.new_instance: namespace must not be NULL'
             USING ERRCODE = 'null_value_not_allowed';
@@ -30,8 +34,8 @@ BEGIN
                   HINT = format('Create it first: CREATE SCHEMA %I;', namespace);
     END IF;
 
-    -- One row, possibly NULL: a failed wasmer._new_instance makes this function return NULL (0.1.0 parity).
-    SELECT wasmer._new_instance(module) INTO STRICT current_instance_id;
+    -- Raises an ERROR when the module cannot be compiled or instantiated.
+    current_instance_id := wasmer._new_instance(module);
 
     FOR exported_function IN
         SELECT

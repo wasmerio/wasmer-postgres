@@ -118,8 +118,11 @@ call them.
   and members of `pg_read_server_files` may call for a path outside the data directory. In 0.1.0
   any role that could call `wasm_new_instance` made the server read any file it could.
 - `wasmer.instances` has no `wasm_file` column any more: only `id`.
-- A module that cannot be loaded still makes `wasmer.new_instance` return `NULL`, now with a
-  `WARNING` that says why.
+- A module that cannot be loaded makes `wasmer.new_instance` raise an error that says why, with
+  SQLSTATE `invalid_binary_representation` when it is not valid WebAssembly and
+  `external_routine_exception` when it cannot be instantiated (it needs imports, or its start
+  function traps). In 0.1.0 it returned `NULL` without telling why, and a caller that checked for
+  `NULL` has to catch the error instead. A `NULL` module is an error too.
 - Exported functions can have up to 100 parameters (it was 10). One with more is listed in
   `wasmer.exported_functions` but gets no SQL function.
 - A namespace that needs quoting, such as `MyNs`, used to fail with a syntax error. It now names
