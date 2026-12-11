@@ -125,6 +125,12 @@ mod tests {
             Ok(Some(true))
         );
         assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT bool_and(proisstrict) FROM pg_proc WHERE pronamespace = 'test'::regnamespace"
+            ),
+            Ok(Some(true))
+        );
+        assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
             Ok(Some(1))
         );
@@ -367,6 +373,25 @@ mod tests {
             Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, NULL)"),
             Ok((None, None))
         );
+    }
+
+    /// A NULL argument makes the generated function return NULL without calling the export.
+    #[pg_test]
+    fn null_argument_skips_the_call() {
+        load(
+            r#"(module (global $calls (mut i32) (i32.const 0))
+                 (func (export "bump") (param i32) global.get $calls i32.const 1 i32.add global.set $calls)
+                 (func (export "add") (param i32 i32) (result i32)
+                   global.get $calls i32.const 1 i32.add global.set $calls local.get 0 local.get 1 i32.add)
+                 (func (export "calls") (result i32) global.get $calls))"#,
+            "nul",
+        );
+        Spi::run("SELECT nul.bump(NULL)").unwrap();
+        assert_eq!(Spi::get_one::<i32>("SELECT nul.add(1, NULL)"), Ok(None));
+        assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(0)));
+        Spi::run("SELECT nul.bump(0)").unwrap();
+        assert_eq!(Spi::get_one::<i32>("SELECT nul.add(1, 2)"), Ok(Some(3)));
+        assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(2)));
     }
 
     /// Each entry point takes only the exports with its number of results, and only integer

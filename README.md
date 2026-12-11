@@ -166,6 +166,9 @@ function that takes or returns another type (`f32`, `f64`, `v128` or a
 reference) gets no SQL function: `wasmer.new_instance` skips it with a
 `WARNING`.
 
+The generated functions are `STRICT`: when an argument is `NULL`, they
+return `NULL` without calling the exported function.
+
 An exported function that returns nothing becomes a function that
 returns `void`. One that returns several values gets one `OUT`
 parameter per value, named `r0`, `r1`, …, and returns a record: with

@@ -125,7 +125,9 @@ BEGIN
         END IF;
 
         EXECUTE format(
-            'CREATE OR REPLACE FUNCTION %1$I.%2$I(%3$s) RETURNS %4$s LANGUAGE plpgsql AS %5$L',
+            -- STRICT: a NULL argument cannot be passed to wasm, so the result is NULL and the
+            -- export is not called. Without it, the internal functions would do the same.
+            'CREATE OR REPLACE FUNCTION %1$I.%2$I(%3$s) RETURNS %4$s LANGUAGE plpgsql STRICT AS %5$L',
             namespace,                           -- 1
             exported_function.name,              -- 2
             exported_function_parameters,        -- 3: type names and OUT r<n>, nothing from the module
