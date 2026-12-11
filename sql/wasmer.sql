@@ -5,6 +5,10 @@ CREATE VIEW wasmer.instances AS
     SELECT id FROM wasmer._instances();
 CREATE VIEW wasmer.exported_functions AS
     SELECT instance_id, name, inputs, outputs FROM wasmer._exported_functions();
+-- A view grants nothing to PUBLIC by default, unlike a function. USAGE on schema wasmer is what
+-- decides who may use the extension; without these, wasmer.new_instance (which reads
+-- wasmer.exported_functions) works for superusers only.
+GRANT SELECT ON wasmer.instances, wasmer.exported_functions TO PUBLIC;
 
 -- Loads a module from its bytes and creates one function per export, `<namespace>.<export>`, in
 -- the schema named `namespace`, which must exist. The extension never reads files: a caller that

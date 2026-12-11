@@ -406,6 +406,29 @@ mod tests {
         assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(2)));
     }
 
+    /// `USAGE` on schema `wasmer` is all a role needs to load modules, call the generated
+    /// functions and read the views.
+    #[pg_test]
+    fn usage_on_the_schema_is_enough() {
+        Spi::run("CREATE ROLE wasmer_user").unwrap();
+        Spi::run("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user").unwrap();
+        Spi::run("CREATE SCHEMA mine AUTHORIZATION wasmer_user").unwrap();
+        Spi::run("SET LOCAL ROLE wasmer_user").unwrap();
+        Spi::run(
+            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#,
+        )
+        .unwrap();
+        assert_eq!(Spi::get_one::<i32>("SELECT mine.one()"), Ok(Some(1)));
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.exported_functions"),
+            Ok(Some(1))
+        );
+    }
+
     /// Neither `wasmer.new_instance` nor the functions it generates resolve anything through the
     /// caller's `search_path`. Here it holds a `cardinality(text[])`, which a call on `text[]`
     /// prefers to the polymorphic built-in even when `pg_catalog` comes first, and, ahead of
