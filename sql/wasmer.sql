@@ -9,6 +9,10 @@ CREATE VIEW wasmer.exported_functions AS
 -- Loads a module from its bytes and creates one function per export, `<namespace>.<export>`, in
 -- the schema named `namespace`, which must exist. The extension never reads files: a caller that
 -- has the module on the server uses `pg_read_binary_file`, which brings its own privilege check.
+--
+-- Its own search_path is fixed (SET below), so that nothing in the caller's, such as a schema
+-- before pg_catalog, can replace a built-in it calls. The bodies it generates are compiled with
+-- the caller's search_path, so every name they contain is qualified, types included.
 CREATE FUNCTION wasmer.new_instance(module bytea, namespace text) RETURNS text AS $$
 DECLARE
     current_instance_id text;
@@ -67,16 +71,21 @@ BEGIN
             CONTINUE;
         END IF;
 
-        -- The arguments reach the export as one array: `ARRAY[CAST($1 AS int8), …]::int8[]`.
-        exported_function_generated_inputs := format('ARRAY[%s]::int8[]', (
-            SELECT string_agg(format('CAST($%s AS int8)', nth), ', ' ORDER BY nth)
+        -- The arguments reach the export as one array:
+        -- `ARRAY[CAST($1 AS pg_catalog.int8), …]::pg_catalog.int8[]`.
+        exported_function_generated_inputs := format('ARRAY[%s]::pg_catalog.int8[]', (
+            SELECT string_agg(format('CAST($%s AS pg_catalog.int8)', nth), ', ' ORDER BY nth)
             FROM generate_series(1, exported_function.input_arity) AS nth
         ));
 
         -- The export name is arbitrary text from the module. It and the body it appears in are
         -- passed as quoted literals (%L), never spliced between dollar quotes: a name containing
         -- the dollar-quote tag would end the body and run the rest of the name as SQL.
-        exported_function_parameters := array_to_string(exported_function.inputs, ', '); -- a fixed list of type names
+        -- Type names come from a fixed list (int4, int8), nothing from the module.
+        exported_function_parameters := coalesce((
+            SELECT string_agg('pg_catalog.' || type, ', ' ORDER BY nth)
+            FROM unnest(exported_function.inputs) WITH ORDINALITY AS input(type, nth)
+        ), '');
         IF exported_function.output_arity = 0 THEN
             exported_function_returns := 'void';
             exported_function_body := format(
@@ -88,7 +97,7 @@ BEGIN
                 exported_function_generated_inputs   -- 3
             );
         ELSIF exported_function.output_arity = 1 THEN
-            exported_function_returns := exported_function.outputs[1]; -- likewise
+            exported_function_returns := 'pg_catalog.' || exported_function.outputs[1];
             exported_function_body := format(
                 E'DECLARE\n' ||
                 E'    output %1$s;\n' ||
@@ -107,7 +116,7 @@ BEGIN
             exported_function_returns := 'record';
             exported_function_body := format(
                 E'DECLARE\n' ||
-                E'    outputs int8[];\n' ||
+                E'    outputs pg_catalog.int8[];\n' ||
                 E'BEGIN\n' ||
                 E'    SELECT wasmer._invoke_function_multiret(%1$L, %2$L, %3$s) INTO STRICT outputs;\n',
                 current_instance_id,                 -- 1
@@ -117,7 +126,7 @@ BEGIN
             FOR nth IN 1..exported_function.output_arity LOOP
                 exported_function_parameters := concat_ws(', ',
                     NULLIF(exported_function_parameters, ''),
-                    format('OUT r%s %s', nth - 1, exported_function.outputs[nth]));
+                    format('OUT r%s pg_catalog.%s', nth - 1, exported_function.outputs[nth]));
                 exported_function_body := exported_function_body ||
                     format(E'    r%s := outputs[%s];\n', nth - 1, nth);
             END LOOP;
@@ -138,4 +147,4 @@ BEGIN
 
     RETURN current_instance_id;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp;

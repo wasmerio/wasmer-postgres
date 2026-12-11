@@ -394,6 +394,43 @@ mod tests {
         assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(2)));
     }
 
+    /// Neither `wasmer.new_instance` nor the functions it generates resolve anything through the
+    /// caller's `search_path`. Here it holds a `cardinality(text[])`, which a call on `text[]`
+    /// prefers to the polymorphic built-in even when `pg_catalog` comes first, and, ahead of
+    /// `pg_catalog`, domains named like the integer types that reject every positive value.
+    #[pg_test]
+    fn search_path_cannot_hijack() {
+        Spi::run("CREATE SCHEMA hostile").unwrap();
+        Spi::run(
+            "CREATE FUNCTION hostile.cardinality(text[]) RETURNS int4 LANGUAGE sql AS 'SELECT 0'",
+        )
+        .unwrap();
+        Spi::run("CREATE DOMAIN hostile.int4 AS pg_catalog.int4 CHECK (VALUE < 0)").unwrap();
+        Spi::run("CREATE DOMAIN hostile.int8 AS pg_catalog.int8 CHECK (VALUE < 0)").unwrap();
+        Spi::run("SET LOCAL search_path = hostile, pg_catalog").unwrap();
+        load(
+            r#"(module (func (export "sum") (param i32 i64) (result i64)
+                         local.get 0 i64.extend_i32_s local.get 1 i64.add)
+                       (func (export "pair") (param i32) (result i32 i64)
+                         local.get 0 local.get 0 i64.extend_i32_s))"#,
+            "safe",
+        );
+        assert_eq!(
+            Spi::get_one::<String>(
+                "SELECT pg_catalog.pg_get_function_arguments('safe.sum'::pg_catalog.regproc)"
+            ),
+            Ok(Some("integer, bigint".into()))
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT safe.sum(1, 2::pg_catalog.int8)"),
+            Ok(Some(3))
+        );
+        assert_eq!(
+            Spi::get_two::<i32, i64>("SELECT r0, r1 FROM safe.pair(5)"),
+            Ok((Some(5), Some(5)))
+        );
+    }
+
     /// Each entry point takes only the exports with its number of results, and only integer
     /// results; both are checked before the export runs.
     #[pg_test]
