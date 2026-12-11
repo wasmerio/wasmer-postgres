@@ -19,6 +19,13 @@ fn new_instance(module: &[u8]) -> pgrx::Uuid {
     to_sql(id)
 }
 
+/// Unregisters module `id`, once `wasmer.remove_module` has dropped its generated functions, and
+/// returns whether it was registered.
+#[pg_extern(name = "_remove_module")]
+fn remove_module(id: pgrx::Uuid) -> bool {
+    modules::unregister(from_sql(id))
+}
+
 /// The arguments, or `None` if one of them is NULL: the `_invoke_function_*` functions are STRICT,
 /// but STRICT only sees the array datum, not its elements.
 fn arguments(arguments: Array<'_, i64>) -> Option<Vec<i64>> {

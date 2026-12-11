@@ -165,3 +165,41 @@ BEGIN
     RETURN current_instance_id;
 END;
 $$ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp;
+
+-- Drops the functions wasmer.new_instance generated for module `id`, in every schema, then
+-- unregisters it and unloads it from this connection. Returns whether it was registered. Other
+-- connections keep their instance until they end.
+--
+-- The functions are dropped with the caller's rights: one the caller may not drop raises an ERROR,
+-- and then nothing is removed. A module that several roles loaded into their own schemas is
+-- removed once its other users have dropped their functions, or by a superuser.
+--
+-- A generated function is recognised by its body, which calls wasmer._invoke_function_* with this
+-- id: whatever else is in the schema stays, as does a function that has since been replaced by
+-- one of another module (CREATE OR REPLACE), which belongs to that module.
+CREATE FUNCTION wasmer.remove_module(id uuid) RETURNS boolean AS $$
+DECLARE
+    generated regprocedure;
+BEGIN
+    IF remove_module.id IS NULL THEN
+        RAISE EXCEPTION 'wasmer.remove_module: id must not be NULL'
+            USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+
+    FOR generated IN
+        SELECT p.oid::regprocedure
+        FROM pg_proc AS p
+        WHERE p.prolang = (SELECT l.oid FROM pg_language AS l WHERE l.lanname = 'plpgsql')
+          AND EXISTS (
+              SELECT FROM unnest(ARRAY['noret', 'oneret', 'multiret']) AS kind
+              WHERE strpos(p.prosrc, format('wasmer._invoke_function_%s(%L::pg_catalog.uuid, ',
+                                            kind, remove_module.id)) > 0)
+        ORDER BY p.oid
+    LOOP
+        -- regprocedure prints schema-qualified, quoted names under this search_path.
+        EXECUTE format('DROP FUNCTION %s', generated);
+    END LOOP;
+
+    RETURN wasmer._remove_module(remove_module.id);
+END;
+$$ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp;

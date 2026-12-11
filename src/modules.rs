@@ -65,6 +65,28 @@ pub fn register(id: Uuid, module: &[u8]) {
     .unwrap_or_else(|e| error!("cannot register the module of instance `{id}`: {e}"));
 }
 
+/// Unregisters the module `id` and unloads it from this backend; returns whether it was
+/// registered. Other backends keep their instance until they exit, but cannot load it again.
+///
+/// The generated functions are left to the caller, which drops them with its own rights first.
+pub fn unregister(id: Uuid) -> bool {
+    let removed = {
+        let _as_owner = AsTableOwner::new();
+        Spi::connect_mut(|client| {
+            client
+                .update(
+                    "DELETE FROM wasmer._modules WHERE id OPERATOR(pg_catalog.=) $1",
+                    None,
+                    &[to_sql(id).into()],
+                )
+                .map(|deleted| !deleted.is_empty())
+        })
+        .unwrap_or_else(|e| error!("cannot unregister the module of instance `{id}`: {e}"))
+    };
+    runtime::drop_instance(id);
+    removed
+}
+
 /// The bytes of the module registered under `id`, if any.
 fn registered_module(id: Uuid) -> Option<Vec<u8>> {
     let _as_owner = AsTableOwner::new();

@@ -7,6 +7,7 @@ extension_sql_file!(
         instances,
         exported_functions,
         new_instance,
+        remove_module,
         invoke_function_noret,
         invoke_function_oneret,
         invoke_function_multiret

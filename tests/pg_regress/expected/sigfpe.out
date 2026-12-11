@@ -3,12 +3,7 @@ CREATE SCHEMA sigfpe;
 SELECT wasmer.new_instance(tests.wat2wasm(
     '(module (func (export "boom") unreachable)
              (func (export "sum") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))'
-), 'sigfpe') IS NOT NULL AS loaded;
- loaded 
---------
- t
-(1 row)
-
+), 'sigfpe') AS sigfpe_id \gset
 -- A wasm call first: from here on wasmer's alternate signal stack is registered.
 SELECT sigfpe.sum(0, 1);
  sum 
@@ -38,6 +33,10 @@ SELECT tests.thread_count();
             1
 (1 row)
 
-DROP FUNCTION sigfpe.boom(), sigfpe.sum(integer, integer);
+SELECT wasmer.remove_module(:'sigfpe_id');
+ remove_module 
+---------------
+ t
+(1 row)
+
 DROP SCHEMA sigfpe;
-DELETE FROM wasmer._modules WHERE namespace = 'sigfpe';

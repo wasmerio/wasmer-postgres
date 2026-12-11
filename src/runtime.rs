@@ -162,6 +162,13 @@ pub fn is_loaded(id: Uuid) -> bool {
     with_runtime(|rt| rt.instances.contains_key(&id))
 }
 
+/// Unloads the instance `id` from this backend, freeing its code, memory and VM instance. Returns
+/// whether it was loaded. The InstanceInfo is dropped after the borrow is released.
+pub fn drop_instance(id: Uuid) -> bool {
+    let removed = with_runtime(|rt| rt.instances.remove(&id));
+    removed.is_some()
+}
+
 /// Unloads every instance, as if the backend had just started. Test helper.
 #[cfg(any(test, feature = "pg_test"))]
 pub fn forget_instances() {

@@ -214,11 +214,9 @@ does not check what is already there.
   * Nothing is ever dropped. A function with the same name but other
     argument types stays next to the new one, as an overload, and so do
     the functions of exports that the new module no longer has. They
-    keep calling the previous module, which stays registered. Drop them
-    yourself, or load each new version of a module into a fresh
-    schema.
-
-[download-simple-wasm]: https://github.com/wasmerio/wasmer-postgres/blob/master/examples/simple.wasm
+    keep calling the previous module, which stays registered. Remove
+    the previous module with `wasmer.remove_module` (below), or load
+    each new version of a module into a fresh schema.
 
 ## Inspect a WebAssembly instance
 
@@ -270,6 +268,34 @@ WHERE
 -- (1 row)
 ```
 
+## Remove a module
+
+`wasmer.remove_module(id)` drops the functions that
+`wasmer.new_instance` generated for the module with instance ID `id`,
+in every schema, and unregisters it. It returns whether the module was
+registered:
+
+```sql
+SELECT wasmer.remove_module('d722d20e-4531-5706-a7e1-1a23f63cdfb7');
+```
+
+  * Only the generated functions are dropped, recognised by their body,
+    which calls the module by its ID. Other functions in the schema
+    stay, and so does one that a later module replaced. The schema
+    stays too.
+  * The functions are dropped with the caller's own rights: Postgres
+    lets only their owner (or a member of it, or a superuser) drop
+    them. When the caller may not drop one of them, nothing is removed.
+    A module that two roles loaded into their own schemas is the same
+    module, with one ID: neither can remove it while the other's
+    functions are still there.
+  * The connection that removed the module unloads its instance and
+    frees its memory. Other connections that have loaded it keep their
+    instance until they end, but the functions are gone and no new
+    connection can load it again.
+
+[download-simple-wasm]: https://github.com/wasmerio/wasmer-postgres/blob/master/examples/simple.wasm
+
 ## Limitations
 
   * An instance lives in the memory of the connection (the Postgres
@@ -277,9 +303,9 @@ WHERE
     a module's functions compiles and loads its own instance. Memory
     use grows with the number of such connections, about nine times
     the size of the module each.
-  * Nothing unregisters a module yet. Dropping its functions and
-    schema leaves it in `wasmer.modules`; a superuser can delete it
-    from `wasmer._modules`.
+  * Dropping a module's functions or schema leaves the module
+    registered, in `wasmer.modules`: remove it with
+    `wasmer.remove_module`.
   * WebAssembly code cannot be cancelled or timed out: a query cancel
     or a `statement_timeout` only takes effect once the exported
     function has returned. The same holds while a module is being

@@ -8,6 +8,9 @@ SELECT size FROM wasmer.modules WHERE id = :'xconn_id';
 SELECT count(*) AS loaded_here FROM wasmer.instances;
 SELECT xconn.sum(1, 2);
 SELECT count(*) AS loaded_here FROM wasmer.instances;
-DROP FUNCTION xconn.sum(integer, integer);
+-- Removing it unregisters it, drops its function and unloads it from this connection.
+SELECT wasmer.remove_module(:'xconn_id');
+SELECT count(*) AS registered FROM wasmer.modules WHERE id = :'xconn_id';
+SELECT count(*) AS functions FROM pg_proc WHERE pronamespace = 'xconn'::regnamespace;
+SELECT count(*) AS loaded_here FROM wasmer.instances;
 DROP SCHEMA xconn;
-DELETE FROM wasmer._modules WHERE namespace = 'xconn';

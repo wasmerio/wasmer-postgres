@@ -102,6 +102,16 @@ mod tests {
         .execute()
     }
 
+    /// Asserts that the expression `sql` raises `insufficient_privilege`. The ERROR is caught in a
+    /// subtransaction, so whatever `sql` did before it is undone, as it would be for a caller.
+    fn refused(sql: &str) {
+        Spi::run(&format!(
+            "DO $do$ BEGIN PERFORM {sql}; RAISE 'not refused'; \
+             EXCEPTION WHEN insufficient_privilege THEN NULL; END $do$"
+        ))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
     fn sum_still_works() {
         let id = runtime::new_instance(TESTS_WASM);
         assert_eq!(runtime::invoke_function_oneret(id, "sum", &[1, 2]), 3);
@@ -760,6 +770,144 @@ mod tests {
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
             Ok(Some(0))
+        );
+    }
+
+    /// `wasmer.remove_module` unregisters a module and drops the functions generated for it, in
+    /// every schema, and nothing else: not a function of the user's, nor one that another module
+    /// has since replaced. It unloads the instance from this connection.
+    #[pg_test]
+    fn remove_module_drops_its_functions() {
+        let module = r#"(module (func (export "one") (result i32) i32.const 1)
+                                (func (export "add") (param i32 i64) (result i64)
+                                  local.get 0 i64.extend_i32_s local.get 1 i64.add)
+                                (func (export "pair") (result i32 i32) i32.const 1 i32.const 2)
+                                (func (export "nothing")))"#;
+        let id = load(module, "rm");
+        Spi::run("CREATE FUNCTION rm.mine() RETURNS int LANGUAGE sql AS 'SELECT 7'").unwrap();
+        // Another module whose `one` replaces this module's.
+        let other = load(
+            r#"(module (func (export "one") (result i32) i32.const 11)
+                       (func (export "two") (result i32) i32.const 2))"#,
+            "rm_other",
+        );
+        Spi::run_with_args(
+            "SELECT wasmer.new_instance(module, 'rm') FROM wasmer._modules WHERE id = $1::uuid",
+            &[other.as_str().into()],
+        )
+        .unwrap();
+        // This module once more, in a second namespace.
+        Spi::run("CREATE SCHEMA rm_too").unwrap();
+        Spi::run_with_args(
+            "SELECT wasmer.new_instance(tests.wat2wasm($1), 'rm_too')",
+            &[module.into()],
+        )
+        .unwrap();
+        let functions = |namespace: &str| {
+            Spi::get_one_with_args::<String>(
+                "SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') \
+                 FROM pg_proc WHERE pronamespace = $1::regnamespace",
+                &[namespace.into()],
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let remove = |id: &str| {
+            Spi::get_one_with_args::<bool>("SELECT wasmer.remove_module($1::uuid)", &[id.into()])
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(functions("rm"), "add,mine,nothing,one,pair,two");
+        assert_eq!(functions("rm_too"), "add,nothing,one,pair");
+
+        assert!(remove(&id));
+        assert_eq!(functions("rm"), "mine,one,two");
+        assert_eq!(functions("rm_too"), "");
+        assert_eq!(Spi::get_one::<i32>("SELECT rm.one()"), Ok(Some(11)));
+        assert_eq!(
+            Spi::get_one::<String>(
+                "SELECT string_agg(id::text, ',' ORDER BY id) FROM wasmer.instances"
+            ),
+            Ok(Some(other.clone()))
+        );
+        assert_eq!(
+            Spi::get_one::<String>("SELECT string_agg(id::text, ',') FROM wasmer.modules"),
+            Ok(Some(other.clone()))
+        );
+        assert!(!remove(&id));
+
+        assert!(remove(&other));
+        assert_eq!(functions("rm"), "mine");
+        assert_eq!(functions("rm_other"), "");
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
+            Ok(Some(0))
+        );
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+        assert_eq!(
+            error_of("SELECT wasmer.remove_module(NULL)"),
+            "wasmer.remove_module: id must not be NULL"
+        );
+    }
+
+    /// The functions are dropped with the caller's rights. Two roles that load the same module into
+    /// their own schemas share it, so neither can remove it while the other's functions are there:
+    /// the refused call removes nothing. Once one of them has dropped its functions, the other
+    /// removes the module.
+    #[pg_test]
+    fn remove_module_needs_to_drop_every_function() {
+        let wat = r#"(module (func (export "one") (result i32) i32.const 1))"#;
+        for owner in ["wasmer_alice", "wasmer_bob"] {
+            Spi::run(&format!("CREATE ROLE {owner}")).unwrap();
+            Spi::run(&format!("GRANT USAGE ON SCHEMA wasmer, tests TO {owner}")).unwrap();
+            Spi::run(&format!("CREATE SCHEMA {owner} AUTHORIZATION {owner}")).unwrap();
+            Spi::run(&format!("SET LOCAL ROLE {owner}")).unwrap();
+            Spi::run_with_args(
+                "SELECT wasmer.new_instance(tests.wat2wasm($1), current_user)",
+                &[wat.into()],
+            )
+            .unwrap();
+            Spi::run("RESET ROLE").unwrap();
+        }
+        let id = Spi::get_one::<String>("SELECT id::text FROM wasmer.modules")
+            .unwrap()
+            .unwrap();
+        let remove = format!("wasmer.remove_module('{id}')");
+        let registered = || {
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules")
+                .unwrap()
+                .unwrap()
+        };
+
+        for me in ["wasmer_alice", "wasmer_bob"] {
+            Spi::run(&format!("SET LOCAL ROLE {me}")).unwrap();
+            refused(&remove);
+            Spi::run("RESET ROLE").unwrap();
+            assert_eq!(registered(), 1);
+            assert_eq!(
+                Spi::get_one::<i32>("SELECT wasmer_alice.one() + wasmer_bob.one()"),
+                Ok(Some(2))
+            );
+        }
+
+        Spi::run("SET LOCAL ROLE wasmer_bob").unwrap();
+        Spi::run("DROP FUNCTION wasmer_bob.one()").unwrap();
+        Spi::run("SET LOCAL ROLE wasmer_alice").unwrap();
+        assert_eq!(
+            Spi::get_one::<bool>(&format!("SELECT {remove}")),
+            Ok(Some(true))
+        );
+        assert_eq!(registered(), 0);
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
+            Ok(Some(0))
+        );
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regproc('wasmer_alice.one') IS NULL"),
+            Ok(Some(true))
         );
     }
 
