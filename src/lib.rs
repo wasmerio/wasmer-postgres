@@ -346,14 +346,18 @@ mod tests {
                  (func (export "none") global.get $calls i32.const 1 i32.add global.set $calls)
                  (func (export "one") (result i32) global.get $calls)
                  (func (export "two") (result i32 i32) global.get $calls global.get $calls)
-                 (func (export "float") (result f32) f32.const 1.5))"#,
+                 (func (export "float") (result f32) f32.const 1.5)
+                 (func (export "vec") (param v128))
+                 (func (export "vec_result") (result v128) v128.const i64x2 0 0)
+                 (func (export "ref") (param externref)))"#,
             "res",
         );
-        let sql = |entry: &str, export: &str| {
+        let sql_with = |entry: &str, export: &str, arguments: &str| {
             format!(
-                "SELECT format('%s', wasmer._invoke_function_{entry}('{id}', '{export}', ARRAY[]::int8[]))"
+                "SELECT format('%s', wasmer._invoke_function_{entry}('{id}', '{export}', ARRAY[{arguments}]::int8[]))"
             )
         };
+        let sql = |entry: &str, export: &str| sql_with(entry, export, "");
         let call = |entry: &str, export: &str| Spi::get_one::<String>(&sql(entry, export));
         let error = |entry: &str, export: &str| error_of(&sql(entry, export));
         let prefix = |export: &str| {
@@ -373,16 +377,22 @@ mod tests {
                 )
             );
         }
-        assert_eq!(
-            error("oneret", "float"),
-            format!(
-                "{}Cannot call it because one of its results is a float (`f32` or `f64`), and it is not supported yet by the Postgres extension.",
-                prefix("float")
-            )
-        );
-        assert!(
-            error("multiret", "float").ends_with("not supported yet by the Postgres extension.")
-        );
+        // The type that is not supported is named, whatever it is.
+        for (entry, export, arguments, what) in [
+            ("oneret", "float", "", "results has type `f32`"),
+            ("multiret", "float", "", "results has type `f32`"),
+            ("oneret", "vec_result", "", "results has type `v128`"),
+            ("noret", "vec", "0", "parameters has type `v128`"),
+            ("noret", "ref", "0", "parameters has type `externref`"),
+        ] {
+            assert_eq!(
+                error_of(&sql_with(entry, export, arguments)),
+                format!(
+                    "{}Cannot call it because one of its {what}, which is not supported yet by the Postgres extension.",
+                    prefix(export)
+                )
+            );
+        }
         // None of the refused calls ran `none`.
         assert_eq!(call("oneret", "one"), Ok(Some("0".into())));
         assert_eq!(call("noret", "none"), Ok(Some("".into())));

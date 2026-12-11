@@ -134,7 +134,9 @@ pub fn new_instance(bytes: &[u8]) -> Option<String> {
 
 /// Calls an export and returns its results, all of them `i32` or `i64`, exactly `expected_count`
 /// of them unless it is `None`: both are checked against the export's type before the call.
-/// Messages are the 0.1.0 ones verbatim, except for the result checks, which 0.1.0 did not have.
+/// Messages are the 0.1.0 ones verbatim, except for the type checks, which name the type that is
+/// not supported (0.1.0 called every one of them a float), and the result checks, which 0.1.0 did
+/// not have.
 fn call(
     instance_id: &str,
     function_name: &str,
@@ -163,8 +165,9 @@ fn call(
             values.push(match param {
                 Type::I32 => Value::I32(*arg as i32),
                 Type::I64 => Value::I64(*arg),
-                _ => error!(
-                    "Failed to call the `{function_name}` exported function of instance `{instance_id}`: Cannot call it because one of its argument expect a float (`f32` or `f64`), and it is not supported yet by the Postgres extension."
+                other => error!(
+                    "Failed to call the `{function_name}` exported function of instance `{instance_id}`: Cannot call it because one of its parameters has type `{}`, which is not supported yet by the Postgres extension.",
+                    wasm_type_name(other)
                 ),
             });
         }
@@ -176,13 +179,14 @@ fn call(
                 "Failed to call the `{function_name}` exported function of instance `{instance_id}`: It returns {result_count} values, expected {expected}."
             );
         }
-        if ty
+        if let Some(other) = ty
             .results()
             .iter()
-            .any(|r| !matches!(r, Type::I32 | Type::I64))
+            .find(|r| !matches!(r, Type::I32 | Type::I64))
         {
             error!(
-                "Failed to call the `{function_name}` exported function of instance `{instance_id}`: Cannot call it because one of its results is a float (`f32` or `f64`), and it is not supported yet by the Postgres extension."
+                "Failed to call the `{function_name}` exported function of instance `{instance_id}`: Cannot call it because one of its results has type `{}`, which is not supported yet by the Postgres extension.",
+                wasm_type_name(other)
             );
         }
         // `RuntimeError`'s Display appends a multi-line wasm backtrace; `message()` is just the trap
@@ -222,6 +226,20 @@ pub fn invoke_function_multiret(
     arguments: &[i64],
 ) -> Vec<i64> {
     call(instance_id, function_name, arguments, None)
+}
+
+/// The type as written in the WebAssembly text format.
+fn wasm_type_name(ty: &Type) -> &'static str {
+    match ty {
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::F32 => "f32",
+        Type::F64 => "f64",
+        Type::V128 => "v128",
+        Type::ExternRef => "externref",
+        Type::FuncRef => "funcref",
+        Type::ExceptionRef => "exnref",
+    }
 }
 
 pub fn wasm_type_to_pg_type(ty: &Type) -> &'static str {
