@@ -103,7 +103,7 @@ must be used. It has two arguments:
      SQL. It must already exist; `wasmer.new_instance` raises an error
      before loading anything otherwise.
 
-It returns the ID of the new instance. A module that is not valid
+It returns the ID of the new instance, a `uuid`. A module that is not valid
 WebAssembly, or that cannot be instantiated (because it needs imports,
 or its start function traps), raises an error that says why.
 
@@ -190,8 +190,8 @@ module and keeps the others.
 
 The extension provides two views, also in the `wasmer` schema:
 
-  * `wasmer.instances` has the `id` column, for the instance ID (derived
-    from a hash of the module's bytes),
+  * `wasmer.instances` has the `id` column, for the instance ID (a
+    `uuid` derived from a hash of the module's bytes),
   * `wasmer.exported_functions` has the `instance_id`, `name`,
     `inputs` and `outputs` columns, respectively for the instance ID
     of the exported function, its name, its input types and its output

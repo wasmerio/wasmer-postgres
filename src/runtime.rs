@@ -16,7 +16,7 @@ pub struct InstanceInfo {
 // Dropping an InstanceInfo frees everything: code, memory (munmap) and VM instance.
 
 pub struct Runtime {
-    pub instances: BTreeMap<String, InstanceInfo>,
+    pub instances: BTreeMap<Uuid, InstanceInfo>,
 }
 
 thread_local! {
@@ -90,7 +90,7 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), CompileError> {
 }
 
 /// Everything that can fail happens here, outside the RefCell borrow.
-fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), (PgSqlErrorCode, String)> {
+fn load(bytes: &[u8]) -> Result<(Uuid, InstanceInfo), (PgSqlErrorCode, String)> {
     let (engine, module) = compile(bytes).map_err(|e| {
         (
             PgSqlErrorCode::ERRCODE_INVALID_BINARY_REPRESENTATION,
@@ -111,9 +111,7 @@ fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), (PgSqlErrorCode, String)
     let id = Uuid::new_v5(
         &Uuid::NAMESPACE_OID,
         blake3::hash(bytes).to_hex().as_bytes(),
-    )
-    .hyphenated()
-    .to_string();
+    );
     Ok((
         id,
         InstanceInfo {
@@ -130,10 +128,10 @@ fn load(bytes: &[u8]) -> Result<(String, InstanceInfo), (PgSqlErrorCode, String)
 /// its start function) is `external_routine_exception`. Same hash ⇒ same id ⇒ the entry is
 /// replaced and the old InstanceInfo (code, memory, VM instance) is dropped, after the borrow is
 /// released.
-pub fn new_instance(bytes: &[u8]) -> String {
+pub fn new_instance(bytes: &[u8]) -> Uuid {
     match load(bytes) {
         Ok((id, info)) => {
-            let replaced = with_runtime(|rt| rt.instances.insert(id.clone(), info));
+            let replaced = with_runtime(|rt| rt.instances.insert(id, info));
             drop(replaced);
             id
         }
@@ -150,13 +148,13 @@ pub fn new_instance(bytes: &[u8]) -> String {
 /// not supported (0.1.0 called every one of them a float), and the result checks, which 0.1.0 did
 /// not have.
 fn call(
-    instance_id: &str,
+    instance_id: Uuid,
     function_name: &str,
     arguments: &[i64],
     expected_count: Option<usize>,
 ) -> Vec<i64> {
     with_runtime(|rt| {
-        let Some(info) = rt.instances.get_mut(instance_id) else {
+        let Some(info) = rt.instances.get_mut(&instance_id) else {
             error!("Instance with ID `{instance_id}` isn't found.");
         };
         let function = match info.instance.exports.get_function(function_name) {
@@ -222,18 +220,18 @@ fn call(
 }
 
 /// For an export that returns nothing.
-pub fn invoke_function_noret(instance_id: &str, function_name: &str, arguments: &[i64]) {
+pub fn invoke_function_noret(instance_id: Uuid, function_name: &str, arguments: &[i64]) {
     call(instance_id, function_name, arguments, Some(0));
 }
 
 /// For an export that returns exactly one `i32` or `i64`.
-pub fn invoke_function_oneret(instance_id: &str, function_name: &str, arguments: &[i64]) -> i64 {
+pub fn invoke_function_oneret(instance_id: Uuid, function_name: &str, arguments: &[i64]) -> i64 {
     call(instance_id, function_name, arguments, Some(1))[0]
 }
 
 /// For an export that returns any number of `i32` or `i64`, all of them in order.
 pub fn invoke_function_multiret(
-    instance_id: &str,
+    instance_id: Uuid,
     function_name: &str,
     arguments: &[i64],
 ) -> Vec<i64> {
@@ -270,15 +268,15 @@ fn wasm_type_to_pg_type(ty: &Type) -> Option<&'static str> {
 }
 
 /// Instance ids in id order.
-pub fn instances() -> Vec<String> {
-    with_runtime(|rt| rt.instances.keys().cloned().collect())
+pub fn instances() -> Vec<Uuid> {
+    with_runtime(|rt| rt.instances.keys().copied().collect())
 }
 
 /// SQL types, one per parameter or result, `None` where there is none.
 type SqlTypes = Vec<Option<String>>;
 
 /// (instance_id, name, inputs, outputs): instances in id order, exports in bytecode order.
-pub fn exported_functions() -> Vec<(String, String, SqlTypes, SqlTypes)> {
+pub fn exported_functions() -> Vec<(Uuid, String, SqlTypes, SqlTypes)> {
     with_runtime(|rt| {
         rt.instances
             .iter()
@@ -287,7 +285,7 @@ pub fn exported_functions() -> Vec<(String, String, SqlTypes, SqlTypes)> {
                     .exports()
                     .filter_map(move |export| match export.ty() {
                         ExternType::Function(ft) => Some((
-                            id.clone(),
+                            *id,
                             export.name().to_owned(),
                             ft.params()
                                 .iter()

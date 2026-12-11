@@ -11,14 +11,16 @@
   |---|---|
   | `CREATE EXTENSION wasm` | `CREATE EXTENSION wasmer` |
   | `wasm_init(text)` | removed, `CREATE EXTENSION wasmer` is the whole setup |
-  | `wasm_new_instance(text, text)` | `wasmer.new_instance(bytea, text)`: takes the module's bytes, not its path |
+  | `wasm_new_instance(text, text)` | `wasmer.new_instance(bytea, text)`: takes the module's bytes, not its path, and returns a `uuid` |
   | `wasm.instances` | `wasmer.instances` |
   | `wasm.exported_functions` | `wasmer.exported_functions` |
 
   | generated `<namespace>_<export>` | `<namespace>.<export>`, in a schema named after the namespace |
 
-  The generated functions keep their signatures. Instance IDs change, because they are now derived
-  from a BLAKE3 hash of the module.
+  The generated functions keep their signatures. Instance IDs change: they are now derived from a
+  BLAKE3 hash of the module, and they are of type `uuid` instead of `text`, in the result of
+  `wasmer.new_instance` and in both views. A comparison with a string literal still works; a
+  `text` variable or column needs a cast.
 
 > This procedure has been reviewed but not run against a real 0.1.0 installation: a Postgres 10
 > build of 0.1.0 could not be reproduced. Try it on a copy of your cluster first.

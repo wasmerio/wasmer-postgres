@@ -65,11 +65,12 @@ mod tests {
         unsafe { libc::raise(libc::SIGFPE) };
     }
 
-    /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it.
+    /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it. Returns the
+    /// instance id as text, as error messages print it.
     fn load(wat: &str, namespace: &str) -> String {
         Spi::run(&format!("CREATE SCHEMA {namespace}")).unwrap();
         Spi::get_one_with_args::<String>(
-            "SELECT wasmer.new_instance(tests.wat2wasm($1), $2)",
+            "SELECT wasmer.new_instance(tests.wat2wasm($1), $2)::text",
             &[wat.into(), namespace.into()],
         )
         .unwrap()
@@ -95,7 +96,7 @@ mod tests {
 
     fn sum_still_works() {
         let id = runtime::new_instance(TESTS_WASM);
-        assert_eq!(runtime::invoke_function_oneret(&id, "sum", &[1, 2]), 3);
+        assert_eq!(runtime::invoke_function_oneret(id, "sum", &[1, 2]), 3);
         assert_eq!(blocked_signals(), 0);
     }
 
@@ -133,6 +134,17 @@ mod tests {
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
             Ok(Some(1))
+        );
+        // Instance ids are uuids everywhere.
+        assert_eq!(
+            Spi::get_one_with_args::<String>(
+                "SELECT format('%s %s %s', \
+                   pg_typeof(wasmer.new_instance($1, 'test')), \
+                   (SELECT pg_typeof(id) FROM wasmer.instances), \
+                   (SELECT DISTINCT pg_typeof(instance_id) FROM wasmer.exported_functions))",
+                &[TESTS_WASM.into()],
+            ),
+            Ok(Some("uuid uuid uuid".into()))
         );
     }
 

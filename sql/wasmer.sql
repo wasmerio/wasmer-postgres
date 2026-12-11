@@ -13,9 +13,9 @@ CREATE VIEW wasmer.exported_functions AS
 -- Its own search_path is fixed (SET below), so that nothing in the caller's, such as a schema
 -- before pg_catalog, can replace a built-in it calls. The bodies it generates are compiled with
 -- the caller's search_path, so every name they contain is qualified, types included.
-CREATE FUNCTION wasmer.new_instance(module bytea, namespace text) RETURNS text AS $$
+CREATE FUNCTION wasmer.new_instance(module bytea, namespace text) RETURNS uuid AS $$
 DECLARE
-    current_instance_id text;
+    current_instance_id uuid;
     exported_function RECORD;
     exported_function_generated_inputs text;
     exported_function_parameters text;
@@ -90,7 +90,7 @@ BEGIN
             exported_function_returns := 'void';
             exported_function_body := format(
                 E'BEGIN\n' ||
-                E'    PERFORM wasmer._invoke_function_noret(%1$L, %2$L, %3$s);\n' ||
+                E'    PERFORM wasmer._invoke_function_noret(%1$L::pg_catalog.uuid, %2$L, %3$s);\n' ||
                 E'END;',
                 current_instance_id,                 -- 1
                 exported_function.name,              -- 2
@@ -102,7 +102,7 @@ BEGIN
                 E'DECLARE\n' ||
                 E'    output %1$s;\n' ||
                 E'BEGIN\n' ||
-                E'    SELECT wasmer._invoke_function_oneret(%2$L, %3$L, %4$s) INTO STRICT output;\n' ||
+                E'    SELECT wasmer._invoke_function_oneret(%2$L::pg_catalog.uuid, %3$L, %4$s) INTO STRICT output;\n' ||
                 E'    RETURN output;\n' ||
                 E'END;',
                 exported_function_returns,           -- 1
@@ -118,7 +118,7 @@ BEGIN
                 E'DECLARE\n' ||
                 E'    outputs pg_catalog.int8[];\n' ||
                 E'BEGIN\n' ||
-                E'    SELECT wasmer._invoke_function_multiret(%1$L, %2$L, %3$s) INTO STRICT outputs;\n',
+                E'    SELECT wasmer._invoke_function_multiret(%1$L::pg_catalog.uuid, %2$L, %3$s) INTO STRICT outputs;\n',
                 current_instance_id,                 -- 1
                 exported_function.name,              -- 2
                 exported_function_generated_inputs   -- 3
