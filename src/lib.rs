@@ -500,13 +500,34 @@ mod tests {
             r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#,
         )
         .unwrap();
+        let id = Spi::get_one::<String>("SELECT id::text FROM wasmer.modules")
+            .unwrap()
+            .unwrap();
+        for sql in [
+            "SELECT count(*) FROM wasmer._modules",
+            "INSERT INTO wasmer._modules VALUES (gen_random_uuid(), '\\x00')",
+            "UPDATE wasmer._modules SET module = '\\x00'",
+            "DELETE FROM wasmer._modules",
+            "TRUNCATE wasmer._modules",
+        ] {
+            assert_eq!(
+                error_of(sql),
+                "permission denied for table _modules",
+                "{sql}"
+            );
+        }
+        // The view is simple enough to be automatically updatable, through its owner's rights on
+        // the table: only its own privileges, SELECT alone, keep writes out.
+        for sql in [
+            "INSERT INTO wasmer.modules (id) VALUES (gen_random_uuid())",
+            "UPDATE wasmer.modules SET id = gen_random_uuid()",
+            "DELETE FROM wasmer.modules",
+        ] {
+            assert_eq!(error_of(sql), "permission denied for view modules", "{sql}");
+        }
         assert_eq!(
-            error_of("SELECT count(*) FROM wasmer._modules"),
-            "permission denied for table _modules"
-        );
-        assert_eq!(
-            error_of("DELETE FROM wasmer._modules"),
-            "permission denied for table _modules"
+            Spi::get_one::<String>("SELECT id::text FROM wasmer.modules"),
+            Ok(Some(id))
         );
 
         Spi::run("SET LOCAL search_path = hostile, pg_catalog").unwrap();
