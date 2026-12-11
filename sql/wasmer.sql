@@ -47,6 +47,15 @@ BEGIN
         FROM wasmer.exported_functions
         WHERE instance_id = current_instance_id
     LOOP
+        -- A NULL type: f32, f64, v128 or a reference, which cannot be passed yet. A function would
+        -- only ever raise an ERROR.
+        IF array_position(exported_function.inputs || exported_function.outputs, NULL) IS NOT NULL THEN
+            RAISE WARNING 'wasmer.new_instance: export `%` takes or returns a type that has no SQL counterpart, no function generated',
+                exported_function.name
+                USING HINT = 'Only i32 and i64 parameters and results are supported.';
+            CONTINUE;
+        END IF;
+
         -- Postgres functions take at most 100 parameters (FUNC_MAX_ARGS), OUT parameters included:
         -- one per result when there are several. Beyond that CREATE FUNCTION would fail.
         -- The parentheses matter: PL/pgSQL ends an IF condition at the first THEN outside them.

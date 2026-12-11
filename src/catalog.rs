@@ -57,13 +57,14 @@ fn instances() -> TableIterator<'static, (name!(id, String),)> {
 }
 
 #[pg_extern(name = "_exported_functions")]
+#[allow(clippy::type_complexity)] // the view's columns, spelled out for pgrx to map to SQL
 fn exported_functions() -> TableIterator<
     'static,
     (
         name!(instance_id, String),
         name!(name, String),
-        name!(inputs, Vec<String>),
-        name!(outputs, Vec<String>),
+        name!(inputs, Vec<Option<String>>),
+        name!(outputs, Vec<Option<String>>),
     ),
 > {
     TableIterator::new(runtime::exported_functions())

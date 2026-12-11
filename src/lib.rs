@@ -120,13 +120,45 @@ mod tests {
             Spi::get_one::<String>("SELECT pg_typeof(test.void())::text"),
             Ok(Some("void".into()))
         );
-        assert!(
-            error_of("SELECT test.f32_f32(1)")
-                .ends_with("not supported yet by the Postgres extension.")
+        assert_eq!(
+            Spi::get_one::<bool>("SELECT to_regproc('test.f32_f32') IS NULL"),
+            Ok(Some(true))
         );
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
             Ok(Some(1))
+        );
+    }
+
+    /// An export with a parameter or result that is neither `i32` nor `i64` is listed, with NULL
+    /// for each such type, but gets no function: it could only raise an ERROR.
+    #[pg_test]
+    fn unsupported_types_get_no_function() {
+        load(
+            r#"(module (func (export "ok") (param i32 i64) (result i64) local.get 1)
+                       (func (export "f32_param") (param i32 f32))
+                       (func (export "f64_result") (result f64) f64.const 1)
+                       (func (export "vec") (param v128))
+                       (func (export "ref") (result externref) ref.null extern))"#,
+            "unsup",
+        );
+        assert_eq!(
+            Spi::get_one::<i64>(
+                "SELECT count(*) FROM pg_proc WHERE pronamespace = 'unsup'::regnamespace"
+            ),
+            Ok(Some(1))
+        );
+        assert_eq!(Spi::get_one::<i64>("SELECT unsup.ok(1, 2)"), Ok(Some(2)));
+        assert_eq!(
+            Spi::get_one::<String>(
+                "SELECT string_agg(format('%s %s %s', name, inputs, outputs), '; ' ORDER BY name) \
+                 FROM wasmer.exported_functions"
+            ),
+            Ok(Some(
+                "f32_param {int4,NULL} {}; f64_result {} {NULL}; ok {int4,int8} {int8}; \
+                 ref {} {NULL}; vec {NULL} {}"
+                    .into()
+            ))
         );
     }
 

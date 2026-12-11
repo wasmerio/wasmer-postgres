@@ -161,9 +161,10 @@ The Postgres `ns.sum` signature is `(integer, integer) -> integer`,
 which maps the Rust `sum` signature `(i32, i32) -> i32`.
 
 So far, only the WebAssembly types `i32` and `i64` are supported; they
-respectively map to `integer` and `bigint` in Postgres. Exported
-functions that take or return `f32` or `f64` are listed (as `numeric`)
-but calling them raises an error, and `v128` is not supported.
+respectively map to `integer` and `bigint` in Postgres. An exported
+function that takes or returns another type (`f32`, `f64`, `v128` or a
+reference) gets no SQL function: `wasmer.new_instance` skips it with a
+`WARNING`.
 
 An exported function that returns nothing becomes a function that
 returns `void`. One that returns several values gets one `OUT`
@@ -193,7 +194,8 @@ The extension provides two views, also in the `wasmer` schema:
     of the exported function, its name, its input types and its output
     types. The types are `text[]` arrays of Postgres type names, one
     element per parameter or result, in order; an export without
-    parameters or results has an empty array.
+    parameters or results has an empty array. A type that has no
+    Postgres counterpart yet is `NULL`.
 
 Let's see:
 

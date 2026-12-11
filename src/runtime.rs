@@ -254,12 +254,18 @@ fn wasm_type_name(ty: &Type) -> &'static str {
     }
 }
 
-pub fn wasm_type_to_pg_type(ty: &Type) -> &'static str {
+/// The SQL type a wasm value of type `ty` is passed as, or `None` if there is none yet: the export
+/// is then listed but gets no SQL function.
+fn wasm_type_to_pg_type(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::I32 => "int4",
-        Type::I64 => "int8",
-        Type::F32 | Type::F64 => "numeric",
-        Type::V128 | Type::ExternRef | Type::FuncRef | Type::ExceptionRef => "decimal", // 0.1.0 catch-all arm
+        Type::I32 => Some("int4"),
+        Type::I64 => Some("int8"),
+        Type::F32
+        | Type::F64
+        | Type::V128
+        | Type::ExternRef
+        | Type::FuncRef
+        | Type::ExceptionRef => None,
     }
 }
 
@@ -268,8 +274,11 @@ pub fn instances() -> Vec<String> {
     with_runtime(|rt| rt.instances.keys().cloned().collect())
 }
 
+/// SQL types, one per parameter or result, `None` where there is none.
+type SqlTypes = Vec<Option<String>>;
+
 /// (instance_id, name, inputs, outputs): instances in id order, exports in bytecode order.
-pub fn exported_functions() -> Vec<(String, String, Vec<String>, Vec<String>)> {
+pub fn exported_functions() -> Vec<(String, String, SqlTypes, SqlTypes)> {
     with_runtime(|rt| {
         rt.instances
             .iter()
@@ -282,11 +291,11 @@ pub fn exported_functions() -> Vec<(String, String, Vec<String>, Vec<String>)> {
                             export.name().to_owned(),
                             ft.params()
                                 .iter()
-                                .map(|ty| wasm_type_to_pg_type(ty).to_owned())
+                                .map(|ty| wasm_type_to_pg_type(ty).map(str::to_owned))
                                 .collect(),
                             ft.results()
                                 .iter()
-                                .map(|ty| wasm_type_to_pg_type(ty).to_owned())
+                                .map(|ty| wasm_type_to_pg_type(ty).map(str::to_owned))
                                 .collect(),
                         )),
                         _ => None,

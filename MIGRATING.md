@@ -138,7 +138,9 @@ call them.
   returned an `integer` that was always NULL.
 - An exported function that returns more than one value now gets a function with one `OUT`
   parameter per value, `r0`, `r1`, …, which returns a record.
-- An exported function that returns `f32` or `f64` raises an error when called, as one that takes
-  them already did; in 0.1.0 it returned NULL.
+- An exported function that takes or returns anything other than `i32` and `i64` (`f32`, `f64`,
+  `v128`, references) gets no SQL function, with a `WARNING`, and its unsupported types are `NULL`
+  in `wasmer.exported_functions`. In 0.1.0 it got a function with `numeric` in place of those types,
+  which raised an error when it took one and returned NULL when it returned one.
 
 [pgrx]: https://github.com/pgcentralfoundation/pgrx

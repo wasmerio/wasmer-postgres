@@ -2,6 +2,9 @@
 BEGIN;
 CREATE SCHEMA test;
 SELECT wasmer.new_instance(pg_read_binary_file(:'abs_srcdir' || '/../wasm/tests.wasm'), 'test');
+WARNING:  wasmer.new_instance: export `f32_f32` takes or returns a type that has no SQL counterpart, no function generated
+WARNING:  wasmer.new_instance: export `f64_f64` takes or returns a type that has no SQL counterpart, no function generated
+WARNING:  wasmer.new_instance: export `i32_i64_f32_f64_f64` takes or returns a type that has no SQL counterpart, no function generated
              new_instance             
 --------------------------------------
  0ebdf2c7-54c5-530a-ae1b-aba33f5057c6
