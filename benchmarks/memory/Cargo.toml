@@ -13,3 +13,12 @@ description = "Measures the heap and resident cost of wasmer 7 Engine, Store, Mo
 wasmer = { version = "=7.5.0", default-features = false, features = ["sys", "cranelift"] }
 # sysconf(_SC_PAGESIZE) and malloc_trim; already a transitive dependency of wasmer.
 libc = "0.2"
+# To configure the global pool wasmer compiles on, as the extension does; already in wasmer's tree.
+rayon = "1.12"
+
+# Same as the extension's release profile, so the compiler being timed is built like the shipped one.
+[profile.release]
+panic = "unwind"
+opt-level = 3
+lto = "fat"
+codegen-units = 1

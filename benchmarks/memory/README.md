@@ -48,3 +48,37 @@ the difference is a few KB, below the run-to-run noise of compiling. The compile
 9× the wasm size in heap plus the executable pages in any layout, and only the
 per-instance layout gives it back on drop. Every instance also reserves about 8 GiB of virtual
 address space for its linear memory, resident only as touched.
+
+# Compile vs deserialize
+
+`compile-vs-deserialize` times what a backend does on the first call to a module it has not loaded
+yet: compiling the wasm bytes, as the extension does, against deserializing the bytes of
+`Module::serialize`, as a cache of compiled modules would. It compiles like the extension's
+`runtime::compile` (Cranelift on one thread, rayon's global pool reduced to the calling thread),
+with a new `Engine` per load. The deserialize time includes copying the bytes into an owned buffer,
+as reading them from a table would. It then checks that a deserialized module gives the same
+results as a compiled one, for every export that takes and returns `i32`s.
+
+```sh
+cargo build --release
+./build-big-wasm.sh 2000    # generated/big-2000.wasm: real.c with 2000 generated functions
+./target/release/compile-vs-deserialize real.wasm 10
+./target/release/compile-vs-deserialize generated/big-2000.wasm 5
+```
+
+`build-big-wasm.sh <n>` builds `real.c` with `<n>` generated functions instead of 200
+(`big-200.wasm` is `real.wasm`). The bulk is uniform, so the results show a trend, not what any
+real module costs. The generated files are not committed.
+
+## Results, 2026-12-11 (wasmer 7.5.0, Intel i5-1035G1, medians, range over three runs)
+
+| module | wasm | serialized | compile | deserialize | instantiate |
+|---|---|---|---|---|---|
+| `tests/wasm/tests.wasm` | <1 KiB | 9 KiB | 0.7–0.8 ms | 0.02 ms | 0.01 ms |
+| `real.wasm` | 175 KiB | 590 KiB | 127–149 ms | 0.13–0.25 ms | 0.05–0.10 ms |
+| `big-2000` | 1.7 MiB | 5.6 MiB | 1.33–1.41 s | 1.6–1.9 ms | 0.4–0.5 ms |
+| `big-8000` | 6.8 MiB | 22.4 MiB | 5.3–6.0 s | 6.1–7.2 ms | 1.6–1.9 ms |
+
+Compiling costs about 0.8 ms per KiB of wasm, deserializing about 1 µs per KiB. The serialized
+form is about 3.3× the size of the wasm. Every export compared gave the same result compiled and
+deserialized.
