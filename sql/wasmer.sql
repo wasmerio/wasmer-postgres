@@ -41,11 +41,9 @@ BEGIN
         SELECT
             name,
             inputs,
-            CASE WHEN length(inputs) = 0 THEN 0
-                 ELSE array_length(regexp_split_to_array(inputs, ','), 1) END AS input_arity,
-            regexp_split_to_array(NULLIF(outputs, ''), ',') AS output_types,
-            CASE WHEN length(outputs) = 0 THEN 0
-                 ELSE array_length(regexp_split_to_array(outputs, ','), 1) END AS output_arity
+            cardinality(inputs) AS input_arity,
+            outputs,
+            cardinality(outputs) AS output_arity
         FROM wasmer.exported_functions
         WHERE instance_id = current_instance_id
     LOOP
@@ -69,7 +67,7 @@ BEGIN
         -- The export name is arbitrary text from the module. It and the body it appears in are
         -- passed as quoted literals (%L), never spliced between dollar quotes: a name containing
         -- the dollar-quote tag would end the body and run the rest of the name as SQL.
-        exported_function_parameters := exported_function.inputs; -- built from a fixed list of type names
+        exported_function_parameters := array_to_string(exported_function.inputs, ', '); -- a fixed list of type names
         IF exported_function.output_arity = 0 THEN
             exported_function_returns := 'void';
             exported_function_body := format(
@@ -81,7 +79,7 @@ BEGIN
                 exported_function_generated_inputs   -- 3
             );
         ELSIF exported_function.output_arity = 1 THEN
-            exported_function_returns := exported_function.output_types[1]; -- likewise
+            exported_function_returns := exported_function.outputs[1]; -- likewise
             exported_function_body := format(
                 E'DECLARE\n' ||
                 E'    output %1$s;\n' ||
@@ -110,7 +108,7 @@ BEGIN
             FOR nth IN 1..exported_function.output_arity LOOP
                 exported_function_parameters := concat_ws(', ',
                     NULLIF(exported_function_parameters, ''),
-                    format('OUT r%s %s', nth - 1, exported_function.output_types[nth]));
+                    format('OUT r%s %s', nth - 1, exported_function.outputs[nth]));
                 exported_function_body := exported_function_body ||
                     format(E'    r%s := outputs[%s];\n', nth - 1, nth);
             END LOOP;

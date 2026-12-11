@@ -132,6 +132,8 @@ call them.
   NULL namespace, raises an error before the module is loaded; in 0.1.0 a NULL namespace failed
   only after loading.
 - `wasmer.instances` and `wasmer.exported_functions` are views, not foreign tables.
+- `wasmer.exported_functions.inputs` and `outputs` are `text[]` arrays, `{int4,int8}`, instead of
+  comma-separated text, `int4,int8`. `array_to_string(inputs, ',')` gives the old form.
 - An exported function that returns nothing now gets a function that `RETURNS void`; in 0.1.0 it
   returned an `integer` that was always NULL.
 - An exported function that returns more than one value now gets a function with one `OUT`

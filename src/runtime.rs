@@ -269,7 +269,7 @@ pub fn instances() -> Vec<String> {
 }
 
 /// (instance_id, name, inputs, outputs): instances in id order, exports in bytecode order.
-pub fn exported_functions() -> Vec<(String, String, String, String)> {
+pub fn exported_functions() -> Vec<(String, String, Vec<String>, Vec<String>)> {
     with_runtime(|rt| {
         rt.instances
             .iter()
@@ -282,14 +282,12 @@ pub fn exported_functions() -> Vec<(String, String, String, String)> {
                             export.name().to_owned(),
                             ft.params()
                                 .iter()
-                                .map(wasm_type_to_pg_type)
-                                .collect::<Vec<_>>()
-                                .join(","),
+                                .map(|ty| wasm_type_to_pg_type(ty).to_owned())
+                                .collect(),
                             ft.results()
                                 .iter()
-                                .map(wasm_type_to_pg_type)
-                                .collect::<Vec<_>>()
-                                .join(","),
+                                .map(|ty| wasm_type_to_pg_type(ty).to_owned())
+                                .collect(),
                         )),
                         _ => None,
                     })

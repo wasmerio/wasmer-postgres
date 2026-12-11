@@ -190,9 +190,10 @@ The extension provides two views, also in the `wasmer` schema:
     from a hash of the module's bytes),
   * `wasmer.exported_functions` has the `instance_id`, `name`,
     `inputs` and `outputs` columns, respectively for the instance ID
-    of the exported function, its name, its input types (already
-    formatted for Postgres), and its output types (already formatted
-    for Postgres).
+    of the exported function, its name, its input types and its output
+    types. The types are `text[]` arrays of Postgres type names, one
+    element per parameter or result, in order; an export without
+    parameters or results has an empty array.
 
 Let's see:
 
@@ -215,9 +216,9 @@ FROM
 WHERE
     instance_id = 'd722d20e-4531-5706-a7e1-1a23f63cdfb7';
 
---  name |  inputs   | outputs
--- ------+-----------+---------
---  sum  | int4,int4 | int4
+--  name |   inputs    | outputs
+-- ------+-------------+---------
+--  sum  | {int4,int4} | {int4}
 -- (1 row)
 ```
 

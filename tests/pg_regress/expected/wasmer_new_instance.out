@@ -14,18 +14,18 @@ SELECT id FROM wasmer.instances;
 (1 row)
 
 SELECT instance_id, name, inputs, outputs FROM wasmer.exported_functions ORDER BY name;
-             instance_id              |        name         |          inputs           | outputs 
---------------------------------------+---------------------+---------------------------+---------
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | arity_0             |                           | int4
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | bool_casted_to_i32  |                           | int4
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | f32_f32             | numeric                   | numeric
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | f64_f64             | numeric                   | numeric
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i32_i32             | int4                      | int4
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i32_i64_f32_f64_f64 | int4,int8,numeric,numeric | numeric
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i64_i64             | int8                      | int8
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | string              |                           | int4
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | sum                 | int4,int4                 | int4
- 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | void                |                           | 
+             instance_id              |        name         |           inputs            |  outputs  
+--------------------------------------+---------------------+-----------------------------+-----------
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | arity_0             | {}                          | {int4}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | bool_casted_to_i32  | {}                          | {int4}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | f32_f32             | {numeric}                   | {numeric}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | f64_f64             | {numeric}                   | {numeric}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i32_i32             | {int4}                      | {int4}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i32_i64_f32_f64_f64 | {int4,int8,numeric,numeric} | {numeric}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | i64_i64             | {int8}                      | {int8}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | string              | {}                          | {int4}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | sum                 | {int4,int4}                 | {int4}
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6 | void                | {}                          | {}
 (10 rows)
 
 ROLLBACK;

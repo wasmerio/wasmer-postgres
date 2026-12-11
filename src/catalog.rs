@@ -62,8 +62,8 @@ fn exported_functions() -> TableIterator<
     (
         name!(instance_id, String),
         name!(name, String),
-        name!(inputs, String),
-        name!(outputs, String),
+        name!(inputs, Vec<String>),
+        name!(outputs, Vec<String>),
     ),
 > {
     TableIterator::new(runtime::exported_functions())
