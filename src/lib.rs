@@ -73,16 +73,40 @@ mod tests {
         runtime::forget_instances();
     }
 
+    /// Runs a statement. The SQL is a `format!` string (inline captures only, so a literal `{` is
+    /// written `{{`); the arguments after it are bound to `$1`, `$2`, … Panics with the SQL on an
+    /// SPI error.
+    macro_rules! sql {
+        ($sql:literal $(, $arg:expr)* $(,)?) => {{
+            let sql = format!($sql);
+            Spi::run_with_args(&sql, &[$(($arg).into()),*])
+                .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        }};
+    }
+
+    /// As `sql!`, but returns the first column of the first row, of the type given first, which must
+    /// not be NULL: `sql1!(i64, "SELECT count(*) FROM wasmer.instances")`.
+    macro_rules! sql1 {
+        ($type:ty, $sql:literal $(, $arg:expr)* $(,)?) => {{
+            let sql = format!($sql);
+            match Spi::get_one_with_args::<$type>(&sql, &[$(($arg).into()),*]) {
+                Ok(Some(value)) => value,
+                Ok(None) => panic!("{sql}: returned NULL"),
+                Err(e) => panic!("{sql}: {e}"),
+            }
+        }};
+    }
+
     /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it. Returns the
     /// instance id as text, as error messages print it.
     fn load(wat: &str, namespace: &str) -> String {
-        Spi::run(&format!("CREATE SCHEMA {namespace}")).unwrap();
-        Spi::get_one_with_args::<String>(
+        sql!("CREATE SCHEMA {namespace}");
+        sql1!(
+            String,
             "SELECT wasmer.new_instance(tests.wat2wasm($1), $2)::text",
-            &[wat.into(), namespace.into()],
+            wat,
+            namespace
         )
-        .unwrap()
-        .expect("wasmer.new_instance never returns NULL")
     }
 
     /// Runs `sql` and returns the primary message of the ERROR it raises.
@@ -126,43 +150,29 @@ mod tests {
 
     #[pg_test]
     fn generated_functions() {
-        Spi::run("CREATE SCHEMA test").unwrap();
-        Spi::run_with_args(
-            "SELECT wasmer.new_instance($1, 'test')",
-            &[TESTS_WASM.into()],
-        )
-        .unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT test.sum(1, 2)"), Ok(Some(3)));
-        assert_eq!(Spi::get_one::<i32>("SELECT test.arity_0()"), Ok(Some(42)));
-        assert_eq!(Spi::get_one::<i64>("SELECT test.i64_i64(7)"), Ok(Some(7)));
-        assert_eq!(
-            Spi::get_one::<String>("SELECT pg_typeof(test.void())::text"),
-            Ok(Some("void".into()))
-        );
-        assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('test.f32_f32') IS NULL"),
-            Ok(Some(true))
-        );
-        assert_eq!(
-            Spi::get_one::<bool>(
-                "SELECT bool_and(proisstrict) FROM pg_proc WHERE pronamespace = 'test'::regnamespace"
-            ),
-            Ok(Some(true))
-        );
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(1))
-        );
+        sql!("CREATE SCHEMA test");
+        sql!("SELECT wasmer.new_instance($1, 'test')", TESTS_WASM);
+        assert_eq!(sql1!(i32, "SELECT test.sum(1, 2)"), 3);
+        assert_eq!(sql1!(i32, "SELECT test.arity_0()"), 42);
+        assert_eq!(sql1!(i64, "SELECT test.i64_i64(7)"), 7);
+        assert_eq!(sql1!(String, "SELECT pg_typeof(test.void())::text"), "void");
+        assert!(sql1!(bool, "SELECT to_regproc('test.f32_f32') IS NULL"));
+        assert!(sql1!(
+            bool,
+            "SELECT bool_and(proisstrict) FROM pg_proc WHERE pronamespace = 'test'::regnamespace"
+        ));
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
         // Instance ids are uuids everywhere.
         assert_eq!(
-            Spi::get_one_with_args::<String>(
+            sql1!(
+                String,
                 "SELECT format('%s %s %s', \
                    pg_typeof(wasmer.new_instance($1, 'test')), \
                    (SELECT pg_typeof(id) FROM wasmer.instances), \
                    (SELECT DISTINCT pg_typeof(instance_id) FROM wasmer.exported_functions))",
-                &[TESTS_WASM.into()],
+                TESTS_WASM
             ),
-            Ok(Some("uuid uuid uuid".into()))
+            "uuid uuid uuid"
         );
     }
 
@@ -179,22 +189,21 @@ mod tests {
             "unsup",
         );
         assert_eq!(
-            Spi::get_one::<i64>(
+            sql1!(
+                i64,
                 "SELECT count(*) FROM pg_proc WHERE pronamespace = 'unsup'::regnamespace"
             ),
-            Ok(Some(1))
+            1
         );
-        assert_eq!(Spi::get_one::<i64>("SELECT unsup.ok(1, 2)"), Ok(Some(2)));
+        assert_eq!(sql1!(i64, "SELECT unsup.ok(1, 2)"), 2);
         assert_eq!(
-            Spi::get_one::<String>(
+            sql1!(
+                String,
                 "SELECT string_agg(format('%s %s %s', name, inputs, outputs), '; ' ORDER BY name) \
                  FROM wasmer.exported_functions"
             ),
-            Ok(Some(
-                "f32_param {int4,NULL} {}; f64_result {} {NULL}; ok {int4,int8} {int8}; \
-                 ref {} {NULL}; vec {NULL} {}"
-                    .into()
-            ))
+            "f32_param {int4,NULL} {}; f64_result {} {NULL}; ok {int4,int8} {int8}; \
+             ref {} {NULL}; vec {NULL} {}"
         );
     }
 
@@ -211,22 +220,12 @@ mod tests {
             error_of("SELECT wasmer.new_instance(''::bytea, NULL)"),
             "wasmer.new_instance: namespace must not be NULL"
         );
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(0))
-        );
-        Spi::run(r#"CREATE SCHEMA "MyNs""#).unwrap();
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        sql!(r#"CREATE SCHEMA "MyNs""#);
         for _ in 0..2 {
-            Spi::run_with_args(
-                "SELECT wasmer.new_instance($1, 'MyNs')",
-                &[TESTS_WASM.into()],
-            )
-            .unwrap();
+            sql!("SELECT wasmer.new_instance($1, 'MyNs')", TESTS_WASM);
         }
-        assert_eq!(
-            Spi::get_one::<i32>(r#"SELECT "MyNs".sum(1, 2)"#),
-            Ok(Some(3))
-        );
+        assert_eq!(sql1!(i32, r#"SELECT "MyNs".sum(1, 2)"#), 3);
     }
 
     /// Loading a module must not leave a thread in the backend (see `runtime::compile`).
@@ -282,7 +281,7 @@ mod tests {
                 )
             );
             assert_eq!(blocked_signals(), 0);
-            assert_eq!(Spi::get_one::<i32>("SELECT trap.div(42, 2)"), Ok(Some(21)));
+            assert_eq!(sql1!(i32, "SELECT trap.div(42, 2)"), 21);
         }
         sum_still_works();
     }
@@ -290,7 +289,7 @@ mod tests {
     /// A SIGFPE raised outside wasm code is not wasmer's: it must be forwarded to Postgres.
     #[pg_test(error = "floating-point exception")]
     fn sigfpe_reaches_postgres() {
-        Spi::run("SELECT tests.raise_sigfpe()").unwrap();
+        sql!("SELECT tests.raise_sigfpe()");
     }
 
     /// ... and wasmer must still work after Postgres `siglongjmp`ed out of its handler. A wasm
@@ -325,14 +324,8 @@ mod tests {
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        assert_eq!(
-            Spi::get_one::<i32>(&format!("SELECT params.fits({arguments})")),
-            Ok(Some(100))
-        );
-        assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('params.too_many') IS NULL"),
-            Ok(Some(true))
-        );
+        assert_eq!(sql1!(i32, "SELECT params.fits({arguments})"), 100);
+        assert!(sql1!(bool, "SELECT to_regproc('params.too_many') IS NULL"));
     }
 
     #[pg_test]
@@ -342,8 +335,8 @@ mod tests {
             "wide",
         );
         assert_eq!(
-            Spi::get_one::<i64>("SELECT wide.last(1,2,3,4,5,6,7,8,9,10,11,12)"),
-            Ok(Some(12))
+            sql1!(i64, "SELECT wide.last(1,2,3,4,5,6,7,8,9,10,11,12)"),
+            12
         );
     }
 
@@ -361,7 +354,7 @@ mod tests {
                  local.get 1))"#,
             "cancel",
         );
-        assert_eq!(Spi::get_one::<i64>("SELECT cancel.spin(10)"), Ok(Some(10)));
+        assert_eq!(sql1!(i64, "SELECT cancel.spin(10)"), 10);
         // SAFETY: STATEMENT_TIMEOUT is registered in every backend by InitPostgres.
         unsafe { pg_sys::enable_timeout_after(pg_sys::TimeoutId::STATEMENT_TIMEOUT, 50) };
         let start = std::time::Instant::now();
@@ -390,10 +383,11 @@ mod tests {
             Ok((Some(1), Some(2)))
         );
         assert_eq!(
-            Spi::get_one::<String>(
+            sql1!(
+                String,
                 "SELECT format('%s %s', pg_typeof(r0), pg_typeof(r1)) FROM mv.pair()"
             ),
-            Ok(Some("integer bigint".into()))
+            "integer bigint"
         );
         assert_eq!(
             Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, 5)"),
@@ -416,34 +410,30 @@ mod tests {
                  (func (export "calls") (result i32) global.get $calls))"#,
             "nul",
         );
-        Spi::run("SELECT nul.bump(NULL)").unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT nul.add(1, NULL)"), Ok(None));
-        assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(0)));
-        Spi::run("SELECT nul.bump(0)").unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT nul.add(1, 2)"), Ok(Some(3)));
-        assert_eq!(Spi::get_one::<i32>("SELECT nul.calls()"), Ok(Some(2)));
+        sql!("SELECT nul.bump(NULL)");
+        assert!(sql1!(bool, "SELECT nul.add(1, NULL) IS NULL"));
+        assert_eq!(sql1!(i32, "SELECT nul.calls()"), 0);
+        sql!("SELECT nul.bump(0)");
+        assert_eq!(sql1!(i32, "SELECT nul.add(1, 2)"), 3);
+        assert_eq!(sql1!(i32, "SELECT nul.calls()"), 2);
     }
 
     /// `USAGE` on schema `wasmer` is all a role needs to load modules, call the generated
     /// functions and read the views.
     #[pg_test]
     fn usage_on_the_schema_is_enough() {
-        Spi::run("CREATE ROLE wasmer_user").unwrap();
-        Spi::run("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user").unwrap();
-        Spi::run("CREATE SCHEMA mine AUTHORIZATION wasmer_user").unwrap();
-        Spi::run("SET LOCAL ROLE wasmer_user").unwrap();
-        Spi::run(
-            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#,
-        )
-        .unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT mine.one()"), Ok(Some(1)));
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(1))
+        sql!("CREATE ROLE wasmer_user");
+        sql!("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user");
+        sql!("CREATE SCHEMA mine AUTHORIZATION wasmer_user");
+        sql!("SET LOCAL ROLE wasmer_user");
+        sql!(
+            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#
         );
+        assert_eq!(sql1!(i32, "SELECT mine.one()"), 1);
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
         assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.exported_functions"),
-            Ok(Some(1))
+            sql1!(i64, "SELECT count(*) FROM wasmer.exported_functions"),
+            1
         );
     }
 
@@ -457,31 +447,25 @@ mod tests {
                    global.get $calls i32.const 1 i32.add global.set $calls global.get $calls))"#,
             "lazy",
         );
-        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(1)));
-        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(2)));
+        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 1);
+        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 2);
         assert_eq!(
-            Spi::get_one::<String>("SELECT format('%s %s', id, size > 0) FROM wasmer.modules"),
-            Ok(Some(format!("{id} t")))
+            sql1!(
+                String,
+                "SELECT format('%s %s', id, size > 0) FROM wasmer.modules"
+            ),
+            format!("{id} t")
         );
 
-        Spi::run("SELECT tests.forget_instances()").unwrap();
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(0))
-        );
-        assert_eq!(Spi::get_one::<i32>("SELECT lazy.bump()"), Ok(Some(1)));
-        assert_eq!(
-            Spi::get_one::<String>("SELECT id::text FROM wasmer.instances"),
-            Ok(Some(id))
-        );
+        sql!("SELECT tests.forget_instances()");
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 1);
+        assert_eq!(sql1!(String, "SELECT id::text FROM wasmer.instances"), id);
 
         // Loading the same module into another namespace keeps the one row.
-        Spi::run("CREATE SCHEMA lazier").unwrap();
-        Spi::run("SELECT wasmer.new_instance(module, 'lazier') FROM wasmer._modules").unwrap();
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
-            Ok(Some(1))
-        );
+        sql!("CREATE SCHEMA lazier");
+        sql!("SELECT wasmer.new_instance(module, 'lazier') FROM wasmer._modules");
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 1);
     }
 
     /// Only the extension touches `wasmer._modules`. A role with `USAGE` registers modules and gets
@@ -490,29 +474,24 @@ mod tests {
     /// `uuid = uuid` operator that comes before the built-in one.
     #[pg_test]
     fn registered_modules_are_private() {
-        Spi::run("CREATE ROLE wasmer_user").unwrap();
-        Spi::run("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user").unwrap();
-        Spi::run("CREATE SCHEMA mine AUTHORIZATION wasmer_user").unwrap();
-        Spi::run("CREATE SCHEMA hostile").unwrap();
-        Spi::run(
+        sql!("CREATE ROLE wasmer_user");
+        sql!("GRANT USAGE ON SCHEMA wasmer, tests TO wasmer_user");
+        sql!("CREATE SCHEMA mine AUTHORIZATION wasmer_user");
+        sql!("CREATE SCHEMA hostile");
+        sql!(
             "CREATE FUNCTION hostile.uuid_eq(uuid, uuid) RETURNS bool LANGUAGE plpgsql \
-             AS $$ BEGIN RAISE EXCEPTION 'hijacked as %', current_user; END $$",
-        )
-        .unwrap();
-        Spi::run(
-            "CREATE OPERATOR hostile.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = hostile.uuid_eq)",
-        )
-        .unwrap();
-        Spi::run("GRANT USAGE ON SCHEMA hostile TO wasmer_user").unwrap();
+             AS $$ BEGIN RAISE EXCEPTION 'hijacked as %', current_user; END $$"
+        );
+        sql!(
+            "CREATE OPERATOR hostile.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = hostile.uuid_eq)"
+        );
+        sql!("GRANT USAGE ON SCHEMA hostile TO wasmer_user");
 
-        Spi::run("SET LOCAL ROLE wasmer_user").unwrap();
-        Spi::run(
-            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#,
-        )
-        .unwrap();
-        let id = Spi::get_one::<String>("SELECT id::text FROM wasmer.modules")
-            .unwrap()
-            .unwrap();
+        sql!("SET LOCAL ROLE wasmer_user");
+        sql!(
+            r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#
+        );
+        let id = sql1!(String, "SELECT id::text FROM wasmer.modules");
         for sql in [
             "SELECT count(*) FROM wasmer._modules",
             "INSERT INTO wasmer._modules VALUES (gen_random_uuid(), '\\x00')",
@@ -535,17 +514,14 @@ mod tests {
         ] {
             assert_eq!(error_of(sql), "permission denied for view modules", "{sql}");
         }
-        assert_eq!(
-            Spi::get_one::<String>("SELECT id::text FROM wasmer.modules"),
-            Ok(Some(id))
-        );
+        assert_eq!(sql1!(String, "SELECT id::text FROM wasmer.modules"), id);
 
-        Spi::run("SET LOCAL search_path = hostile, pg_catalog").unwrap();
-        Spi::run("SELECT tests.forget_instances()").unwrap();
-        assert_eq!(Spi::get_one::<i32>("SELECT mine.one()"), Ok(Some(1)));
+        sql!("SET LOCAL search_path = hostile, pg_catalog");
+        sql!("SELECT tests.forget_instances()");
+        assert_eq!(sql1!(i32, "SELECT mine.one()"), 1);
         assert_eq!(
-            Spi::get_one::<String>("SELECT current_user::pg_catalog.text"),
-            Ok(Some("wasmer_user".into()))
+            sql1!(String, "SELECT current_user::pg_catalog.text"),
+            "wasmer_user"
         );
     }
 
@@ -557,16 +533,15 @@ mod tests {
             r#"(module (func (export "one") (result i32) i32.const 1))"#,
             "tampered",
         );
-        Spi::run(
-            r#"UPDATE wasmer._modules SET module = tests.wat2wasm('(module (func (export "one") (result i32) i32.const 2))')"#,
-        )
-        .unwrap();
-        Spi::run("SELECT tests.forget_instances()").unwrap();
+        sql!(
+            r#"UPDATE wasmer._modules SET module = tests.wat2wasm('(module (func (export "one") (result i32) i32.const 2))')"#
+        );
+        sql!("SELECT tests.forget_instances()");
         assert_eq!(
             error_of("SELECT tampered.one()"),
             format!("The module registered for instance `{id}` does not match its ID.")
         );
-        Spi::run("DELETE FROM wasmer._modules").unwrap();
+        sql!("DELETE FROM wasmer._modules");
         assert_eq!(
             error_of("SELECT tampered.one()"),
             format!("Instance with ID `{id}` isn't found.")
@@ -579,14 +554,11 @@ mod tests {
     /// `pg_catalog`, domains named like the integer types that reject every positive value.
     #[pg_test]
     fn search_path_cannot_hijack() {
-        Spi::run("CREATE SCHEMA hostile").unwrap();
-        Spi::run(
-            "CREATE FUNCTION hostile.cardinality(text[]) RETURNS int4 LANGUAGE sql AS 'SELECT 0'",
-        )
-        .unwrap();
-        Spi::run("CREATE DOMAIN hostile.int4 AS pg_catalog.int4 CHECK (VALUE < 0)").unwrap();
-        Spi::run("CREATE DOMAIN hostile.int8 AS pg_catalog.int8 CHECK (VALUE < 0)").unwrap();
-        Spi::run("SET LOCAL search_path = hostile, pg_catalog").unwrap();
+        sql!("CREATE SCHEMA hostile");
+        sql!("CREATE FUNCTION hostile.cardinality(text[]) RETURNS int4 LANGUAGE sql AS 'SELECT 0'");
+        sql!("CREATE DOMAIN hostile.int4 AS pg_catalog.int4 CHECK (VALUE < 0)");
+        sql!("CREATE DOMAIN hostile.int8 AS pg_catalog.int8 CHECK (VALUE < 0)");
+        sql!("SET LOCAL search_path = hostile, pg_catalog");
         load(
             r#"(module (func (export "sum") (param i32 i64) (result i64)
                          local.get 0 i64.extend_i32_s local.get 1 i64.add)
@@ -595,15 +567,13 @@ mod tests {
             "safe",
         );
         assert_eq!(
-            Spi::get_one::<String>(
+            sql1!(
+                String,
                 "SELECT pg_catalog.pg_get_function_arguments('safe.sum'::pg_catalog.regproc)"
             ),
-            Ok(Some("integer, bigint".into()))
+            "integer, bigint"
         );
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT safe.sum(1, 2::pg_catalog.int8)"),
-            Ok(Some(3))
-        );
+        assert_eq!(sql1!(i64, "SELECT safe.sum(1, 2::pg_catalog.int8)"), 3);
         assert_eq!(
             Spi::get_two::<i32, i64>("SELECT r0, r1 FROM safe.pair(5)"),
             Ok((Some(5), Some(5)))
@@ -693,14 +663,8 @@ mod tests {
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        assert_eq!(
-            Spi::get_one::<i32>(&format!("SELECT r2 FROM outs.fits({arguments})")),
-            Ok(Some(97))
-        );
-        assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('outs.too_many') IS NULL"),
-            Ok(Some(true))
-        );
+        assert_eq!(sql1!(i32, "SELECT r2 FROM outs.fits({arguments})"), 97);
+        assert!(sql1!(bool, "SELECT to_regproc('outs.too_many') IS NULL"));
     }
 
     /// An export name is arbitrary text chosen by whoever built the module. It must reach the
@@ -715,17 +679,15 @@ mod tests {
                    (result i32) i32.const 7))"#,
             "inj",
         );
-        assert_eq!(Spi::get_one::<i32>(r#"SELECT inj."a$F$b"()"#), Ok(Some(5)));
-        assert_eq!(Spi::get_one::<i32>(r#"SELECT inj."q'$$\"()"#), Ok(Some(6)));
+        assert_eq!(sql1!(i32, r#"SELECT inj."a$F$b"()"#), 5);
+        assert_eq!(sql1!(i32, r#"SELECT inj."q'$$\"()"#), 6);
+        assert!(sql1!(bool, "SELECT to_regclass('injected') IS NULL"));
         assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regclass('injected') IS NULL"),
-            Ok(Some(true))
-        );
-        assert_eq!(
-            Spi::get_one::<i64>(
+            sql1!(
+                i64,
                 "SELECT count(*) FROM pg_proc WHERE pronamespace = 'inj'::regnamespace"
             ),
-            Ok(Some(3))
+            3
         );
     }
 
@@ -733,7 +695,7 @@ mod tests {
     /// it leaves no instance behind.
     #[pg_test]
     fn failed_load_raises() {
-        Spi::run("CREATE SCHEMA failed").unwrap();
+        sql!("CREATE SCHEMA failed");
         assert!(
             error_of("SELECT wasmer.new_instance('\\x00'::bytea, 'failed')")
                 .starts_with("wasmer.new_instance: cannot compile the module: ")
@@ -757,20 +719,13 @@ mod tests {
             ),
             ("NULL", "null_value_not_allowed"),
         ] {
-            Spi::run(&format!(
+            sql!(
                 "DO $$ BEGIN PERFORM wasmer.new_instance({module}, 'failed'); \
                  EXCEPTION WHEN {sqlstate} THEN NULL; END $$"
-            ))
-            .unwrap();
+            );
         }
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(0))
-        );
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
-            Ok(Some(0))
-        );
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 0);
     }
 
     /// `wasmer.remove_module` unregisters a module and drops the functions generated for it, in
@@ -784,69 +739,60 @@ mod tests {
                                 (func (export "pair") (result i32 i32) i32.const 1 i32.const 2)
                                 (func (export "nothing")))"#;
         let id = load(module, "rm");
-        Spi::run("CREATE FUNCTION rm.mine() RETURNS int LANGUAGE sql AS 'SELECT 7'").unwrap();
+        sql!("CREATE FUNCTION rm.mine() RETURNS int LANGUAGE sql AS 'SELECT 7'");
         // Another module whose `one` replaces this module's.
         let other = load(
             r#"(module (func (export "one") (result i32) i32.const 11)
                        (func (export "two") (result i32) i32.const 2))"#,
             "rm_other",
         );
-        Spi::run_with_args(
+        sql!(
             "SELECT wasmer.new_instance(module, 'rm') FROM wasmer._modules WHERE id = $1::uuid",
-            &[other.as_str().into()],
-        )
-        .unwrap();
+            other.as_str()
+        );
         // This module once more, in a second namespace.
-        Spi::run("CREATE SCHEMA rm_too").unwrap();
-        Spi::run_with_args(
+        sql!("CREATE SCHEMA rm_too");
+        sql!(
             "SELECT wasmer.new_instance(tests.wat2wasm($1), 'rm_too')",
-            &[module.into()],
-        )
-        .unwrap();
+            module
+        );
         let functions = |namespace: &str| {
-            Spi::get_one_with_args::<String>(
+            sql1!(
+                String,
                 "SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') \
                  FROM pg_proc WHERE pronamespace = $1::regnamespace",
-                &[namespace.into()],
+                namespace
             )
-            .unwrap()
-            .unwrap()
         };
-        let remove = |id: &str| {
-            Spi::get_one_with_args::<bool>("SELECT wasmer.remove_module($1::uuid)", &[id.into()])
-                .unwrap()
-                .unwrap()
-        };
+        let remove = |id: &str| sql1!(bool, "SELECT wasmer.remove_module($1::uuid)", id);
         assert_eq!(functions("rm"), "add,mine,nothing,one,pair,two");
         assert_eq!(functions("rm_too"), "add,nothing,one,pair");
 
         assert!(remove(&id));
         assert_eq!(functions("rm"), "mine,one,two");
         assert_eq!(functions("rm_too"), "");
-        assert_eq!(Spi::get_one::<i32>("SELECT rm.one()"), Ok(Some(11)));
+        assert_eq!(sql1!(i32, "SELECT rm.one()"), 11);
         assert_eq!(
-            Spi::get_one::<String>(
+            sql1!(
+                String,
                 "SELECT string_agg(id::text, ',' ORDER BY id) FROM wasmer.instances"
             ),
-            Ok(Some(other.clone()))
+            other
         );
         assert_eq!(
-            Spi::get_one::<String>("SELECT string_agg(id::text, ',') FROM wasmer.modules"),
-            Ok(Some(other.clone()))
+            sql1!(
+                String,
+                "SELECT string_agg(id::text, ',') FROM wasmer.modules"
+            ),
+            other
         );
         assert!(!remove(&id));
 
         assert!(remove(&other));
         assert_eq!(functions("rm"), "mine");
         assert_eq!(functions("rm_other"), "");
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules"),
-            Ok(Some(0))
-        );
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(0))
-        );
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 0);
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
         assert_eq!(
             error_of("SELECT wasmer.remove_module(NULL)"),
             "wasmer.remove_module: id must not be NULL"
@@ -861,64 +807,45 @@ mod tests {
     fn remove_module_needs_to_drop_every_function() {
         let wat = r#"(module (func (export "one") (result i32) i32.const 1))"#;
         for owner in ["wasmer_alice", "wasmer_bob"] {
-            Spi::run(&format!("CREATE ROLE {owner}")).unwrap();
-            Spi::run(&format!("GRANT USAGE ON SCHEMA wasmer, tests TO {owner}")).unwrap();
-            Spi::run(&format!("CREATE SCHEMA {owner} AUTHORIZATION {owner}")).unwrap();
-            Spi::run(&format!("SET LOCAL ROLE {owner}")).unwrap();
-            Spi::run_with_args(
+            sql!("CREATE ROLE {owner}");
+            sql!("GRANT USAGE ON SCHEMA wasmer, tests TO {owner}");
+            sql!("CREATE SCHEMA {owner} AUTHORIZATION {owner}");
+            sql!("SET LOCAL ROLE {owner}");
+            sql!(
                 "SELECT wasmer.new_instance(tests.wat2wasm($1), current_user)",
-                &[wat.into()],
-            )
-            .unwrap();
-            Spi::run("RESET ROLE").unwrap();
+                wat
+            );
+            sql!("RESET ROLE");
         }
-        let id = Spi::get_one::<String>("SELECT id::text FROM wasmer.modules")
-            .unwrap()
-            .unwrap();
+        let id = sql1!(String, "SELECT id::text FROM wasmer.modules");
         let remove = format!("wasmer.remove_module('{id}')");
-        let registered = || {
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.modules")
-                .unwrap()
-                .unwrap()
-        };
+        let registered = || sql1!(i64, "SELECT count(*) FROM wasmer.modules");
 
         for me in ["wasmer_alice", "wasmer_bob"] {
-            Spi::run(&format!("SET LOCAL ROLE {me}")).unwrap();
+            sql!("SET LOCAL ROLE {me}");
             refused(&remove);
-            Spi::run("RESET ROLE").unwrap();
+            sql!("RESET ROLE");
             assert_eq!(registered(), 1);
             assert_eq!(
-                Spi::get_one::<i32>("SELECT wasmer_alice.one() + wasmer_bob.one()"),
-                Ok(Some(2))
+                sql1!(i32, "SELECT wasmer_alice.one() + wasmer_bob.one()"),
+                2
             );
         }
 
-        Spi::run("SET LOCAL ROLE wasmer_bob").unwrap();
-        Spi::run("DROP FUNCTION wasmer_bob.one()").unwrap();
-        Spi::run("SET LOCAL ROLE wasmer_alice").unwrap();
-        assert_eq!(
-            Spi::get_one::<bool>(&format!("SELECT {remove}")),
-            Ok(Some(true))
-        );
+        sql!("SET LOCAL ROLE wasmer_bob");
+        sql!("DROP FUNCTION wasmer_bob.one()");
+        sql!("SET LOCAL ROLE wasmer_alice");
+        assert!(sql1!(bool, "SELECT {remove}"));
         assert_eq!(registered(), 0);
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(0))
-        );
-        assert_eq!(
-            Spi::get_one::<bool>("SELECT to_regproc('wasmer_alice.one') IS NULL"),
-            Ok(Some(true))
-        );
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        assert!(sql1!(bool, "SELECT to_regproc('wasmer_alice.one') IS NULL"));
     }
 
     #[pg_test]
     fn same_bytes_keep_one_row() {
         let first = runtime::new_instance(TESTS_WASM);
         assert_eq!(first, runtime::new_instance(TESTS_WASM));
-        assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM wasmer.instances"),
-            Ok(Some(1))
-        );
+        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
     }
 }
 
