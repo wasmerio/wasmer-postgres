@@ -97,6 +97,19 @@ mod tests {
         }};
     }
 
+    /// As `sql1!`, but returns the first two columns, of the two types given first, neither of
+    /// which may be NULL: `sql2!(i32, i64, "SELECT r0, r1 FROM mv.pair()")`.
+    macro_rules! sql2 {
+        ($a:ty, $b:ty, $sql:literal $(, $arg:expr)* $(,)?) => {{
+            let sql = format!($sql);
+            match Spi::get_two_with_args::<$a, $b>(&sql, &[$(($arg).into()),*]) {
+                Ok((Some(a), Some(b))) => (a, b),
+                Ok(_) => panic!("{sql}: returned NULL"),
+                Err(e) => panic!("{sql}: {e}"),
+            }
+        }};
+    }
+
     /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it. Returns the
     /// instance id as text, as error messages print it.
     fn load(wat: &str, namespace: &str) -> String {
@@ -378,10 +391,7 @@ mod tests {
                          local.get 0 local.get 1 i32.div_s local.get 0 local.get 1 i32.rem_s))"#,
             "mv",
         );
-        assert_eq!(
-            Spi::get_two::<i32, i64>("SELECT r0, r1 FROM mv.pair()"),
-            Ok((Some(1), Some(2)))
-        );
+        assert_eq!(sql2!(i32, i64, "SELECT r0, r1 FROM mv.pair()"), (1, 2));
         assert_eq!(
             sql1!(
                 String,
@@ -390,13 +400,13 @@ mod tests {
             "integer bigint"
         );
         assert_eq!(
-            Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, 5)"),
-            Ok((Some(3), Some(2)))
+            sql2!(i32, i32, "SELECT r0, r1 FROM mv.divmod(17, 5)"),
+            (3, 2)
         );
-        assert_eq!(
-            Spi::get_two::<i32, i32>("SELECT r0, r1 FROM mv.divmod(17, NULL)"),
-            Ok((None, None))
-        );
+        assert!(sql1!(
+            bool,
+            "SELECT r0 IS NULL AND r1 IS NULL FROM mv.divmod(17, NULL)"
+        ));
     }
 
     /// A NULL argument makes the generated function return NULL without calling the export.
@@ -574,10 +584,7 @@ mod tests {
             "integer, bigint"
         );
         assert_eq!(sql1!(i64, "SELECT safe.sum(1, 2::pg_catalog.int8)"), 3);
-        assert_eq!(
-            Spi::get_two::<i32, i64>("SELECT r0, r1 FROM safe.pair(5)"),
-            Ok((Some(5), Some(5)))
-        );
+        assert_eq!(sql2!(i32, i64, "SELECT r0, r1 FROM safe.pair(5)"), (5, 5));
     }
 
     /// Each entry point takes only the exports with its number of results, and only integer
