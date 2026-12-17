@@ -12,7 +12,7 @@ pg_module_magic!(name, version);
 mod tests {
     use std::panic::AssertUnwindSafe;
 
-    use pgrx::pg_sys::panic::CaughtError;
+    use pgrx::pg_sys::panic::{CaughtError, ErrorReportWithLevel};
     use pgrx::prelude::*;
 
     use crate::runtime;
@@ -167,28 +167,40 @@ mod tests {
         result
     }
 
+    /// The report of an ERROR or a panic, whichever was caught.
+    fn report_of(cause: &CaughtError) -> &ErrorReportWithLevel {
+        match cause {
+            CaughtError::PostgresError(report)
+            | CaughtError::ErrorReport(report)
+            | CaughtError::RustPanic {
+                ereport: report, ..
+            } => report,
+        }
+    }
+
     /// Runs `sql` in a subtransaction and returns the primary message of the ERROR it raises.
     fn error_of(sql: &str) -> String {
         match in_subtransaction(|| Spi::run(sql).unwrap()) {
             Ok(()) => String::from("no error"),
-            Err(
-                CaughtError::PostgresError(report)
-                | CaughtError::ErrorReport(report)
-                | CaughtError::RustPanic {
-                    ereport: report, ..
-                },
-            ) => report.message().to_owned(),
+            Err(cause) => report_of(&cause).message().to_owned(),
         }
     }
 
-    /// Asserts that the expression `sql` raises `insufficient_privilege`. The ERROR is caught in a
-    /// subtransaction, so whatever `sql` did before it is undone, as it would be for a caller.
+    /// Asserts that `sql` raises `insufficient_privilege`. It runs in a subtransaction, so
+    /// whatever it did before is undone, as it would be for a caller.
     fn refused(sql: &str) {
-        Spi::run(&format!(
-            "DO $do$ BEGIN PERFORM {sql}; RAISE 'not refused'; \
-             EXCEPTION WHEN insufficient_privilege THEN NULL; END $do$"
-        ))
-        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        match in_subtransaction(|| Spi::run(sql).unwrap()) {
+            Ok(()) => panic!("{sql}: not refused"),
+            Err(cause) => {
+                let report = report_of(&cause);
+                assert_eq!(
+                    report.sql_error_code(),
+                    PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+                    "{sql}: {}",
+                    report.message()
+                );
+            }
+        }
     }
 
     fn sum_still_works() {
@@ -872,7 +884,7 @@ mod tests {
 
         for me in ["wasmer_alice", "wasmer_bob"] {
             sql!("SET LOCAL ROLE {me}");
-            refused(&remove);
+            refused(&format!("SELECT {remove}"));
             sql!("RESET ROLE");
             assert_eq!(registered(), 1);
             assert_eq!(
