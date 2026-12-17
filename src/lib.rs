@@ -10,6 +10,9 @@ pg_module_magic!(name, version);
 #[cfg(any(test, feature = "pg_test"))]
 #[pg_schema]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+
+    use pgrx::pg_sys::panic::CaughtError;
     use pgrx::prelude::*;
 
     use crate::runtime;
@@ -122,21 +125,60 @@ mod tests {
         )
     }
 
-    /// Runs `sql` and returns the primary message of the ERROR it raises.
+    /// Runs `f` in a subtransaction, as a PL/pgSQL exception block runs its body: returns what `f`
+    /// returns, or the ERROR or panic it raised. The subtransaction is kept if `f` returns and
+    /// rolled back if it raises, which undoes what `f` did, as it would be for a caller, and what
+    /// an ERROR leaves to the rollback: the `SET` clause of a function that raised stays in effect
+    /// without it. `PgTryBuilder` alone catches, but rolls back nothing.
+    ///
+    /// pgrx has no such function: its `#[pg_bench]` builds the same one into the code it generates.
+    #[expect(
+        clippy::result_large_err,
+        reason = "pgrx's own catch handlers take a CaughtError by value"
+    )]
+    fn in_subtransaction<R>(f: impl FnOnce() -> R) -> Result<R, CaughtError> {
+        // SAFETY: plain reads of the backend's current memory context and resource owner.
+        let (context, owner) =
+            unsafe { (pg_sys::CurrentMemoryContext, pg_sys::CurrentResourceOwner) };
+        // SAFETY: a test runs inside a transaction, in which a subtransaction can begin. It makes
+        // its own memory context current; `f` runs in the caller's, as PL/pgSQL does.
+        unsafe {
+            pg_sys::BeginInternalSubTransaction(std::ptr::null());
+            pg_sys::MemoryContextSwitchTo(context);
+        }
+        // Unwind safety is the caller's to judge, as with `catch_unwind`: what `f` left in Postgres
+        // is rolled back, but not what it left in Rust.
+        let result = PgTryBuilder::new(AssertUnwindSafe(|| Ok(f())))
+            .catch_others(Err)
+            .execute();
+        // SAFETY: ends the subtransaction begun above. By now pgrx has copied the ERROR, if any,
+        // and flushed Postgres' error state, the order PL/pgSQL rolls back in. Ending it makes
+        // the parent's context and resource owner current, so both are put back as they were.
+        unsafe {
+            if result.is_ok() {
+                pg_sys::ReleaseCurrentSubTransaction();
+            } else {
+                pg_sys::MemoryContextSwitchTo(context);
+                pg_sys::RollbackAndReleaseCurrentSubTransaction();
+            }
+            pg_sys::MemoryContextSwitchTo(context);
+            pg_sys::CurrentResourceOwner = owner;
+        }
+        result
+    }
+
+    /// Runs `sql` in a subtransaction and returns the primary message of the ERROR it raises.
     fn error_of(sql: &str) -> String {
-        use pg_sys::panic::CaughtError;
-        PgTryBuilder::new(|| {
-            Spi::run(sql).unwrap();
-            String::from("no error")
-        })
-        .catch_others(|cause| match cause {
-            CaughtError::PostgresError(report)
-            | CaughtError::ErrorReport(report)
-            | CaughtError::RustPanic {
-                ereport: report, ..
-            } => report.message().to_owned(),
-        })
-        .execute()
+        match in_subtransaction(|| Spi::run(sql).unwrap()) {
+            Ok(()) => String::from("no error"),
+            Err(
+                CaughtError::PostgresError(report)
+                | CaughtError::ErrorReport(report)
+                | CaughtError::RustPanic {
+                    ereport: report, ..
+                },
+            ) => report.message().to_owned(),
+        }
     }
 
     /// Asserts that the expression `sql` raises `insufficient_privilege`. The ERROR is caught in a
