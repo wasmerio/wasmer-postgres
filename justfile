@@ -24,6 +24,14 @@ test:
 	cargo pgrx test {{pg}}
 	cargo pgrx regress {{pg}} --features pg_test
 
+# Run the pre-commit lints (rustfmt, clippy, sqlfluff) on every file.
+lint:
+	.githooks/pre-commit --all
+
+# Make git run `.githooks/pre-commit` before each commit.
+hooks:
+	git config core.hooksPath .githooks
+
 # Local Variables:
 # mode: makefile
 # End:
