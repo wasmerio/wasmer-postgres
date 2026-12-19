@@ -203,6 +203,190 @@ mod tests {
         }
     }
 
+    /// The rows of the temporary table `log` that a test created, in order: `1,2,3`.
+    fn logged() -> String {
+        sql1!(
+            String,
+            "SELECT coalesce(string_agg(n::text, ',' ORDER BY n), '') FROM log"
+        )
+    }
+
+    /// The number of advisory locks this backend holds.
+    fn advisory_locks() -> i64 {
+        sql1!(
+            i64,
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+        )
+    }
+
+    /// The transaction nest level, memory context and resource owner of the backend: what
+    /// `in_subtransaction` must leave as it found it.
+    fn backend_state() -> (i32, pg_sys::MemoryContext, pg_sys::ResourceOwner) {
+        // SAFETY: a plain call and plain reads of the backend's transaction state.
+        unsafe {
+            (
+                pg_sys::GetCurrentTransactionNestLevel(),
+                pg_sys::CurrentMemoryContext,
+                pg_sys::CurrentResourceOwner,
+            )
+        }
+    }
+
+    /// `in_subtransaction` runs `f` one level down, in the caller's memory context but with the
+    /// subtransaction's resource owner, keeps what `f` did and returns what it returns.
+    #[pg_test]
+    fn in_subtransaction_keeps_what_returns() {
+        sql!("CREATE TEMP TABLE log (n int)");
+        let (level, context, owner) = backend_state();
+        let result = in_subtransaction(|| {
+            let (inner_level, inner_context, inner_owner) = backend_state();
+            assert_eq!(inner_level, level + 1);
+            assert_eq!(inner_context, context);
+            assert_ne!(inner_owner, owner);
+            sql!("INSERT INTO log VALUES (1)");
+            sql!("SELECT pg_advisory_xact_lock(1)");
+            sql!("SET LOCAL work_mem = '1234kB'");
+            42
+        });
+        assert_eq!(result.unwrap(), 42);
+        assert_eq!(backend_state(), (level, context, owner));
+        assert_eq!(logged(), "1");
+        assert_eq!(advisory_locks(), 1);
+        assert_eq!(
+            sql1!(String, "SELECT current_setting('work_mem')"),
+            "1234kB"
+        );
+    }
+
+    /// `in_subtransaction` catches an ERROR raised by Postgres, one raised by pgrx and a Rust panic
+    /// alike, and rolls back what `f` did before it: its rows, its locks and its settings.
+    #[pg_test]
+    fn in_subtransaction_rolls_back_what_raises() {
+        sql!("CREATE TEMP TABLE log (n int)");
+        let work_mem = sql1!(String, "SELECT current_setting('work_mem')");
+        let state = backend_state();
+        /// What raises, whether it caught the kind of error it raises, and its message.
+        type Raiser = (fn(), fn(&CaughtError) -> bool, &'static str);
+        let raisers: [Raiser; 3] = [
+            (
+                || Spi::run("SELECT 1/0").unwrap(),
+                |cause| matches!(cause, CaughtError::PostgresError(_)),
+                "division by zero",
+            ),
+            (
+                || error!("raised by pgrx"),
+                |cause| matches!(cause, CaughtError::ErrorReport(_)),
+                "raised by pgrx",
+            ),
+            (
+                || panic!("a Rust panic"),
+                |cause| matches!(cause, CaughtError::RustPanic { .. }),
+                "a Rust panic",
+            ),
+        ];
+        // Twice round, more ERRORs than the five Postgres' error data stack holds: each one caught
+        // must have left it.
+        for (raise, is_kind, message) in raisers.iter().chain(&raisers) {
+            let cause = in_subtransaction(|| {
+                sql!("INSERT INTO log VALUES (1)");
+                sql!("SELECT pg_advisory_xact_lock(1)");
+                sql!("SET LOCAL work_mem = '1234kB'");
+                raise();
+            })
+            .expect_err(message);
+            assert!(is_kind(&cause), "{message}: {cause:?}");
+            assert_eq!(report_of(&cause).message(), *message);
+            assert_eq!(backend_state(), state, "{message}");
+            assert_eq!(logged(), "", "{message}");
+            assert_eq!(advisory_locks(), 0, "{message}");
+            assert_eq!(
+                sql1!(String, "SELECT current_setting('work_mem')"),
+                work_mem,
+                "{message}"
+            );
+        }
+    }
+
+    /// A subtransaction in another one: the inner one rolls back alone while the outer one goes
+    /// on, and rolling back the outer one undoes the inner one it kept.
+    #[pg_test]
+    fn in_subtransaction_nests() {
+        sql!("CREATE TEMP TABLE log (n int)");
+        let state = backend_state();
+        let outer = in_subtransaction(|| {
+            sql!("INSERT INTO log VALUES (1)");
+            let inner = in_subtransaction(|| {
+                sql!("INSERT INTO log VALUES (2)");
+                error!("inner");
+            });
+            assert_eq!(report_of(&inner.unwrap_err()).message(), "inner");
+            sql!("INSERT INTO log VALUES (3)");
+            logged()
+        });
+        assert_eq!(outer.unwrap(), "1,3");
+        assert_eq!(logged(), "1,3");
+        assert_eq!(backend_state(), state);
+
+        let outer = in_subtransaction(|| {
+            sql!("INSERT INTO log VALUES (4)");
+            in_subtransaction(|| sql!("INSERT INTO log VALUES (5)")).unwrap();
+            assert_eq!(logged(), "1,3,4,5");
+            error!("outer");
+        });
+        assert_eq!(report_of(&outer.unwrap_err()).message(), "outer");
+        assert_eq!(logged(), "1,3");
+        assert_eq!(backend_state(), state);
+    }
+
+    /// Subtransactions nested 200 deep, each writing a row, past the 64 subtransaction XIDs a
+    /// backend caches: all of them are kept when every level returns, and all of them are rolled
+    /// back when an ERROR at the bottom is rethrown up through every level.
+    #[pg_test]
+    fn in_subtransaction_nests_deeply() {
+        const DEPTH: i32 = 200;
+
+        /// Opens subtransaction `level`, which logs `level` and opens the next one, down to
+        /// `DEPTH`, which runs `bottom`. An ERROR in a level below is raised again.
+        #[expect(
+            clippy::result_large_err,
+            reason = "it returns what in_subtransaction returns"
+        )]
+        fn nest(level: i32, bottom: fn()) -> Result<(), CaughtError> {
+            let (outer, _, _) = backend_state();
+            in_subtransaction(move || {
+                assert_eq!(backend_state().0, outer + 1);
+                sql!("INSERT INTO log VALUES ($1)", level);
+                if level == DEPTH {
+                    bottom();
+                } else if let Err(cause) = nest(level + 1, bottom) {
+                    cause.rethrow();
+                }
+            })
+        }
+
+        sql!("CREATE TEMP TABLE log (n int)");
+        let state = backend_state();
+        let summary = || {
+            sql1!(
+                String,
+                "SELECT format('%s %s %s', count(*), min(n), max(n)) FROM log"
+            )
+        };
+        nest(1, || {}).unwrap();
+        assert_eq!(summary(), format!("{DEPTH} 1 {DEPTH}"));
+        assert_eq!(backend_state(), state);
+
+        let cause = nest(1, || Spi::run("SELECT 1/0").unwrap()).unwrap_err();
+        let report = report_of(&cause);
+        assert_eq!(
+            report.sql_error_code(),
+            PgSqlErrorCode::ERRCODE_DIVISION_BY_ZERO
+        );
+        assert_eq!(report.message(), "division by zero");
+        assert_eq!(summary(), format!("{DEPTH} 1 {DEPTH}"));
+        assert_eq!(backend_state(), state);
+    }
+
     fn sum_still_works() {
         let id = runtime::new_instance(TESTS_WASM);
         assert_eq!(runtime::invoke_function_oneret(id, "sum", &[1, 2]), 3);
