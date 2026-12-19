@@ -10,7 +10,7 @@ pg_module_magic!(name, version);
 #[cfg(any(test, feature = "pg_test"))]
 #[pg_schema]
 mod tests {
-    use std::panic::AssertUnwindSafe;
+    use std::panic::UnwindSafe;
 
     use pgrx::pg_sys::panic::{CaughtError, ErrorReportWithLevel};
     use pgrx::prelude::*;
@@ -136,7 +136,7 @@ mod tests {
         clippy::result_large_err,
         reason = "pgrx's own catch handlers take a CaughtError by value"
     )]
-    fn in_subtransaction<R>(f: impl FnOnce() -> R) -> Result<R, CaughtError> {
+    fn in_subtransaction<R>(f: impl FnOnce() -> R + UnwindSafe) -> Result<R, CaughtError> {
         // SAFETY: plain reads of the backend's current memory context and resource owner.
         let (context, owner) =
             unsafe { (pg_sys::CurrentMemoryContext, pg_sys::CurrentResourceOwner) };
@@ -146,11 +146,10 @@ mod tests {
             pg_sys::BeginInternalSubTransaction(std::ptr::null());
             pg_sys::MemoryContextSwitchTo(context);
         }
-        // Unwind safety is the caller's to judge, as with `catch_unwind`: what `f` left in Postgres
-        // is rolled back, but not what it left in Rust.
-        let result = PgTryBuilder::new(AssertUnwindSafe(|| Ok(f())))
-            .catch_others(Err)
-            .execute();
+        // `f` must be `UnwindSafe`, as with `catch_unwind`: the rollback undoes what `f` left in
+        // Postgres, not what it left in Rust. A caller whose closure captures state a panic can
+        // leave half-changed wraps it in `AssertUnwindSafe` to say that state is not used after.
+        let result = PgTryBuilder::new(|| Ok(f())).catch_others(Err).execute();
         // SAFETY: ends the subtransaction begun above. By now pgrx has copied the ERROR, if any,
         // and flushed Postgres' error state, the order PL/pgSQL rolls back in. Ending it makes
         // the parent's context and resource owner current, so both are put back as they were.
