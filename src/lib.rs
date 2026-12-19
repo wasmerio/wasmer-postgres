@@ -177,10 +177,11 @@ mod tests {
         }
     }
 
-    /// Runs `sql` in a subtransaction and returns the primary message of the ERROR it raises.
+    /// Runs `sql` in a subtransaction and returns the primary message of the ERROR it raises. A
+    /// statement that succeeds fails the test with the SQL.
     fn error_of(sql: &str) -> String {
         match in_subtransaction(|| Spi::run(sql).unwrap()) {
-            Ok(()) => String::from("no error"),
+            Ok(()) => panic!("{sql}: no error"),
             Err(cause) => report_of(&cause).message().to_owned(),
         }
     }
