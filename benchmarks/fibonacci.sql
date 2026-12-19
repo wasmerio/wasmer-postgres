@@ -1,4 +1,4 @@
-CREATE OR REPLACE FUNCTION fibonacci (n integer) RETURNS decimal AS $$ 
+CREATE OR REPLACE FUNCTION fibonacci(n integer) RETURNS decimal AS $$ 
 DECLARE
     counter bigint := 1; 
     i decimal := 0;
