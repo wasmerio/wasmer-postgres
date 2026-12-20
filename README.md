@@ -279,10 +279,21 @@ registered:
 SELECT wasmer.remove_module('d722d20e-4531-5706-a7e1-1a23f63cdfb7');
 ```
 
-  * Only the generated functions are dropped, recognised by their body,
-    which calls the module by its ID. Other functions in the schema
-    stay, and so does one that a later module replaced. The schema
-    stays too.
+  * Only the generated functions are dropped, recognised by the tag
+    `wasmer.new_instance` gives them, a `SET wasmer.module = '<id>'`
+    clause. Other functions in the schema stay, even one that calls the
+    module, and so does one that a later module replaced. The schema
+    stays too. A function that is tagged by hand (`ALTER FUNCTION …
+    SET wasmer.module = '<id>'`) is dropped as well, and one whose tag
+    is removed (`RESET wasmer.module`) stays.
+  * The prefix `wasmer.` is reserved for the extension's settings: once
+    the extension is loaded in the connection, a `wasmer.*` setting it
+    does not declare is an error, a misspelt tag included, and
+    `wasmer.module` accepts only an ID as `uuid::text` prints it.
+    Before that, Postgres stores any value without checking it: a tag
+    written by hand then is checked at the function's first call in a
+    connection that has loaded the extension, which fails if the tag is
+    not such an ID.
   * The functions are dropped with the caller's own rights: Postgres
     lets only their owner (or a member of it, or a superuser) drop
     them. When the caller may not drop one of them, nothing is removed.

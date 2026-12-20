@@ -153,12 +153,15 @@ BEGIN
         EXECUTE format(
             -- STRICT: a NULL argument cannot be passed to wasm, so the result is NULL and the
             -- export is not called. Without it, the internal functions would do the same.
-            'CREATE OR REPLACE FUNCTION %1$I.%2$I(%3$s) RETURNS %4$s LANGUAGE plpgsql STRICT AS %5$L',
+            -- SET wasmer.module tags the function with its module, for wasmer.remove_module.
+            'CREATE OR REPLACE FUNCTION %1$I.%2$I(%3$s) RETURNS %4$s LANGUAGE plpgsql STRICT '
+                'SET wasmer.module = %6$L AS %5$L',
             namespace,                           -- 1
             exported_function.name,              -- 2
             exported_function_parameters,        -- 3: type names and OUT r<n>, nothing from the module
             exported_function_returns,           -- 4: likewise
-            exported_function_body               -- 5
+            exported_function_body,              -- 5
+            current_instance_id::text            -- 6: as wasmer.remove_module matches it
         );
     END LOOP;
 
@@ -174,9 +177,10 @@ $$ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp;
 -- and then nothing is removed. A module that several roles loaded into their own schemas is
 -- removed once its other users have dropped their functions, or by a superuser.
 --
--- A generated function is recognised by its body, which calls wasmer._invoke_function_* with this
--- id: whatever else is in the schema stays, as does a function that has since been replaced by
--- one of another module (CREATE OR REPLACE), which belongs to that module.
+-- A generated function is recognised by its tag, `SET wasmer.module = '<id>'`: whatever else is
+-- in the schema stays, as does a function that has since been replaced by one of another module
+-- (CREATE OR REPLACE), which carries that module's tag. Only functions are: a procedure tagged by
+-- hand, which DROP FUNCTION refuses, would keep anyone from removing the module.
 CREATE FUNCTION wasmer.remove_module(id uuid) RETURNS boolean AS $$
 DECLARE
     generated regprocedure;
@@ -189,11 +193,8 @@ BEGIN
     FOR generated IN
         SELECT p.oid::regprocedure
         FROM pg_proc AS p
-        WHERE p.prolang = (SELECT l.oid FROM pg_language AS l WHERE l.lanname = 'plpgsql')
-          AND EXISTS (
-              SELECT FROM unnest(ARRAY['noret', 'oneret', 'multiret']) AS kind
-              WHERE strpos(p.prosrc, format('wasmer._invoke_function_%s(%L::pg_catalog.uuid, ',
-                                            kind, remove_module.id)) > 0)
+        WHERE p.prokind = 'f'
+          AND format('wasmer.module=%s', remove_module.id) = ANY (p.proconfig)
         ORDER BY p.oid
     LOOP
         -- regprocedure prints schema-qualified, quoted names under this search_path.

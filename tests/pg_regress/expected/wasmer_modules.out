@@ -10,12 +10,8 @@ SELECT size FROM wasmer.modules WHERE id = :'xconn_id';
 (1 row)
 
 \c
-SELECT count(*) AS loaded_here FROM wasmer.instances;
- loaded_here 
--------------
-           0
-(1 row)
-
+-- Before anything else: the call applies the function's tag before its body loads the library,
+-- which then declares the setting.
 SELECT xconn.sum(1, 2);
  sum 
 -----

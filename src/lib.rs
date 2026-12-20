@@ -1,11 +1,17 @@
 use pgrx::prelude::*;
 
 mod catalog;
+mod guc;
 mod modules;
 mod runtime;
 mod sql;
 
 pg_module_magic!(name, version);
+
+#[pg_guard]
+pub extern "C-unwind" fn _PG_init() {
+    guc::init();
+}
 
 #[cfg(any(test, feature = "pg_test"))]
 #[pg_schema]
@@ -974,8 +980,11 @@ mod tests {
     }
 
     /// `wasmer.remove_module` unregisters a module and drops the functions generated for it, in
-    /// every schema, and nothing else: not a function of the user's, nor one that another module
-    /// has since replaced. It unloads the instance from this connection.
+    /// every schema, and nothing else: not a function of the user's, even one that calls the
+    /// module as the generated ones do, nor one that another module has since replaced, nor a
+    /// procedure tagged with the module's id. The tag is what counts: a function tagged by hand
+    /// goes, and a generated one whose tag was reset stays. It unloads the instance from this
+    /// connection.
     #[pg_test]
     fn remove_module_drops_its_functions() {
         let module = r#"(module (func (export "one") (result i32) i32.const 1)
@@ -985,6 +994,18 @@ mod tests {
                                 (func (export "nothing")))"#;
         let id = load(module, "rm");
         sql!("CREATE FUNCTION rm.mine() RETURNS int LANGUAGE sql AS 'SELECT 7'");
+        sql!(
+            "CREATE FUNCTION rm.wrapper() RETURNS int8 LANGUAGE plpgsql AS $$ BEGIN \
+             RETURN wasmer._invoke_function_oneret('{id}'::pg_catalog.uuid, 'one', ARRAY[]::pg_catalog.int8[]); \
+             END $$"
+        );
+        sql!("CREATE PROCEDURE rm.routine() LANGUAGE sql SET wasmer.module = '{id}' AS 'SELECT 1'");
+        // The tag decides, whatever the function does: one tagged by hand goes, an untagged one of
+        // the module's stays.
+        sql!(
+            "CREATE FUNCTION rm.by_hand() RETURNS int LANGUAGE sql SET wasmer.module = '{id}' AS 'SELECT 1'"
+        );
+        sql!("ALTER FUNCTION rm.nothing() RESET wasmer.module");
         // Another module whose `one` replaces this module's.
         let other = load(
             r#"(module (func (export "one") (result i32) i32.const 11)
@@ -1010,11 +1031,14 @@ mod tests {
             )
         };
         let remove = |id: &str| sql1!(bool, "SELECT wasmer.remove_module($1::uuid)", id);
-        assert_eq!(functions("rm"), "add,mine,nothing,one,pair,two");
+        assert_eq!(
+            functions("rm"),
+            "add,by_hand,mine,nothing,one,pair,routine,two,wrapper"
+        );
         assert_eq!(functions("rm_too"), "add,nothing,one,pair");
 
         assert!(remove(&id));
-        assert_eq!(functions("rm"), "mine,one,two");
+        assert_eq!(functions("rm"), "mine,nothing,one,routine,two,wrapper");
         assert_eq!(functions("rm_too"), "");
         assert_eq!(sql1!(i32, "SELECT rm.one()"), 11);
         assert_eq!(
@@ -1034,7 +1058,7 @@ mod tests {
         assert!(!remove(&id));
 
         assert!(remove(&other));
-        assert_eq!(functions("rm"), "mine");
+        assert_eq!(functions("rm"), "mine,nothing,routine,wrapper");
         assert_eq!(functions("rm_other"), "");
         assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 0);
         assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
@@ -1084,6 +1108,50 @@ mod tests {
         assert_eq!(registered(), 0);
         assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
         assert!(sql1!(bool, "SELECT to_regproc('wasmer_alice.one') IS NULL"));
+    }
+
+    /// A generated function carries its module's id as `SET wasmer.module`, in the one form that
+    /// `wasmer.remove_module` matches. The prefix `wasmer.` is reserved: a setting the extension
+    /// does not declare is refused, so a misspelt tag is too.
+    #[pg_test]
+    fn generated_functions_carry_their_module() {
+        let id = load(
+            r#"(module (func (export "one") (result i32) i32.const 1))"#,
+            "tagged",
+        );
+        assert_eq!(
+            sql1!(
+                Vec<String>,
+                "SELECT proconfig FROM pg_proc WHERE oid = 'tagged.one'::regproc"
+            ),
+            [format!("wasmer.module={id}")]
+        );
+        for sql in [
+            "SET wasmer.modlue = 'x'".to_owned(),
+            format!(
+                "CREATE FUNCTION tagged.two() RETURNS int LANGUAGE sql \
+                 SET wasmer.modlue = '{id}' AS 'SELECT 2'"
+            ),
+            format!("ALTER FUNCTION tagged.one() SET wasmer.modlue = '{id}'"),
+        ] {
+            assert_eq!(
+                error_of(&sql),
+                "invalid configuration parameter name \"wasmer.modlue\"",
+                "{sql}"
+            );
+        }
+        for value in ["", "x", &id.to_uppercase(), &id.replace('-', "")] {
+            for sql in [
+                format!("SET wasmer.module = '{value}'"),
+                format!("ALTER FUNCTION tagged.one() SET wasmer.module = '{value}'"),
+            ] {
+                assert_eq!(
+                    error_of(&sql),
+                    format!("invalid value for parameter \"wasmer.module\": \"{value}\""),
+                    "{sql}"
+                );
+            }
+        }
     }
 
     #[pg_test]

@@ -5,7 +5,8 @@ SELECT wasmer.new_instance(tests.wat2wasm(
 ), 'xconn') AS xconn_id \gset
 SELECT size FROM wasmer.modules WHERE id = :'xconn_id';
 \c
-SELECT count(*) AS loaded_here FROM wasmer.instances;
+-- Before anything else: the call applies the function's tag before its body loads the library,
+-- which then declares the setting.
 SELECT xconn.sum(1, 2);
 SELECT count(*) AS loaded_here FROM wasmer.instances;
 -- Removing it unregisters it, drops its function and unloads it from this connection.
