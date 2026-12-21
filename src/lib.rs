@@ -119,6 +119,31 @@ mod tests {
         }};
     }
 
+    /// Asserts that the statement returns `expected`: `sql_assert_eq!(i32, "SELECT 1", 1)` as
+    /// `sql1!`, or `sql_assert_eq!((i32, i64), "SELECT 1, 2::int8", (1, 2))` as `sql2!`. Takes no
+    /// arguments to bind; an optional message after `expected` is a `format!` string, as for
+    /// `assert_eq!`. A failure names the SQL.
+    macro_rules! sql_assert_eq {
+        (($a:ty, $b:ty), $sql:literal, $expected:expr $(, $($message:tt)+)?) => {{
+            let context = format!($sql) $(+ ": " + &format!($($message)+))?;
+            assert_eq!(sql2!($a, $b, $sql), $expected, "{context}");
+        }};
+        ($type:ty, $sql:literal, $expected:expr $(, $($message:tt)+)?) => {{
+            let context = format!($sql) $(+ ": " + &format!($($message)+))?;
+            assert_eq!(sql1!($type, $sql), $expected, "{context}");
+        }};
+    }
+
+    /// Asserts that the statement returns true, as `sql1!(bool, …)`: `sql_assert!("SELECT true")`.
+    /// Takes no arguments to bind; an optional message after the SQL is a `format!` string, as for
+    /// `assert!`. A failure names the SQL.
+    macro_rules! sql_assert {
+        ($sql:literal $(, $($message:tt)+)?) => {{
+            let context = format!($sql) $(+ ": " + &format!($($message)+))?;
+            assert!(sql1!(bool, $sql), "{context}");
+        }};
+    }
+
     /// Creates schema `namespace` (a plain lowercase name) and loads `wat` into it. Returns the
     /// instance id as text, as error messages print it.
     fn load(wat: &str, namespace: &str) -> String {
@@ -258,10 +283,7 @@ mod tests {
         assert_eq!(backend_state(), (level, context, owner));
         assert_eq!(logged(), "1");
         assert_eq!(advisory_locks(), 1);
-        assert_eq!(
-            sql1!(String, "SELECT current_setting('work_mem')"),
-            "1234kB"
-        );
+        sql_assert_eq!(String, "SELECT current_setting('work_mem')", "1234kB");
     }
 
     /// `in_subtransaction` catches an ERROR raised by Postgres, one raised by pgrx and a Rust panic
@@ -305,8 +327,9 @@ mod tests {
             assert_eq!(backend_state(), state, "{message}");
             assert_eq!(logged(), "", "{message}");
             assert_eq!(advisory_locks(), 0, "{message}");
-            assert_eq!(
-                sql1!(String, "SELECT current_setting('work_mem')"),
+            sql_assert_eq!(
+                String,
+                "SELECT current_setting('work_mem')",
                 work_mem,
                 "{message}"
             );
@@ -409,16 +432,15 @@ mod tests {
     fn generated_functions() {
         sql!("CREATE SCHEMA test");
         sql!("SELECT wasmer.new_instance($1, 'test')", TESTS_WASM);
-        assert_eq!(sql1!(i32, "SELECT test.sum(1, 2)"), 3);
-        assert_eq!(sql1!(i32, "SELECT test.arity_0()"), 42);
-        assert_eq!(sql1!(i64, "SELECT test.i64_i64(7)"), 7);
-        assert_eq!(sql1!(String, "SELECT pg_typeof(test.void())::text"), "void");
-        assert!(sql1!(bool, "SELECT to_regproc('test.f32_f32') IS NULL"));
-        assert!(sql1!(
-            bool,
+        sql_assert_eq!(i32, "SELECT test.sum(1, 2)", 3);
+        sql_assert_eq!(i32, "SELECT test.arity_0()", 42);
+        sql_assert_eq!(i64, "SELECT test.i64_i64(7)", 7);
+        sql_assert_eq!(String, "SELECT pg_typeof(test.void())::text", "void");
+        sql_assert!("SELECT to_regproc('test.f32_f32') IS NULL");
+        sql_assert!(
             "SELECT bool_and(proisstrict) FROM pg_proc WHERE pronamespace = 'test'::regnamespace"
-        ));
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
+        );
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 1);
         // Instance ids are uuids everywhere.
         assert_eq!(
             sql1!(
@@ -445,20 +467,16 @@ mod tests {
                        (func (export "ref") (result externref) ref.null extern))"#,
             "unsup",
         );
-        assert_eq!(
-            sql1!(
-                i64,
-                "SELECT count(*) FROM pg_proc WHERE pronamespace = 'unsup'::regnamespace"
-            ),
+        sql_assert_eq!(
+            i64,
+            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'unsup'::regnamespace",
             1
         );
-        assert_eq!(sql1!(i64, "SELECT unsup.ok(1, 2)"), 2);
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT string_agg(format('%s %s %s', name, inputs, outputs), '; ' ORDER BY name) \
-                 FROM wasmer.exported_functions"
-            ),
+        sql_assert_eq!(i64, "SELECT unsup.ok(1, 2)", 2);
+        sql_assert_eq!(
+            String,
+            "SELECT string_agg(format('%s %s %s', name, inputs, outputs), '; ' ORDER BY name) \
+             FROM wasmer.exported_functions",
             "f32_param {int4,NULL} {}; f64_result {} {NULL}; ok {int4,int8} {int8}; \
              ref {} {NULL}; vec {NULL} {}"
         );
@@ -477,12 +495,12 @@ mod tests {
             error_of("SELECT wasmer.new_instance(''::bytea, NULL)"),
             "wasmer.new_instance: namespace must not be NULL"
         );
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 0);
         sql!(r#"CREATE SCHEMA "MyNs""#);
         for _ in 0..2 {
             sql!("SELECT wasmer.new_instance($1, 'MyNs')", TESTS_WASM);
         }
-        assert_eq!(sql1!(i32, r#"SELECT "MyNs".sum(1, 2)"#), 3);
+        sql_assert_eq!(i32, r#"SELECT "MyNs".sum(1, 2)"#, 3);
     }
 
     /// Loading a module must not leave a thread in the backend (see `runtime::compile`).
@@ -538,7 +556,7 @@ mod tests {
                 )
             );
             assert_eq!(blocked_signals(), 0);
-            assert_eq!(sql1!(i32, "SELECT trap.div(42, 2)"), 21);
+            sql_assert_eq!(i32, "SELECT trap.div(42, 2)", 21);
         }
         sum_still_works();
     }
@@ -581,8 +599,8 @@ mod tests {
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        assert_eq!(sql1!(i32, "SELECT params.fits({arguments})"), 100);
-        assert!(sql1!(bool, "SELECT to_regproc('params.too_many') IS NULL"));
+        sql_assert_eq!(i32, "SELECT params.fits({arguments})", 100);
+        sql_assert!("SELECT to_regproc('params.too_many') IS NULL");
     }
 
     #[pg_test]
@@ -591,10 +609,7 @@ mod tests {
             r#"(module (func (export "last") (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i64) local.get 11))"#,
             "wide",
         );
-        assert_eq!(
-            sql1!(i64, "SELECT wide.last(1,2,3,4,5,6,7,8,9,10,11,12)"),
-            12
-        );
+        sql_assert_eq!(i64, "SELECT wide.last(1,2,3,4,5,6,7,8,9,10,11,12)", 12);
     }
 
     /// Documents a limitation: wasm code never checks for interrupts, so a cancel or a timeout
@@ -611,7 +626,7 @@ mod tests {
                  local.get 1))"#,
             "cancel",
         );
-        assert_eq!(sql1!(i64, "SELECT cancel.spin(10)"), 10);
+        sql_assert_eq!(i64, "SELECT cancel.spin(10)", 10);
         // SAFETY: STATEMENT_TIMEOUT is registered in every backend by InitPostgres.
         unsafe { pg_sys::enable_timeout_after(pg_sys::TimeoutId::STATEMENT_TIMEOUT, 50) };
         let start = std::time::Instant::now();
@@ -635,22 +650,14 @@ mod tests {
                          local.get 0 local.get 1 i32.div_s local.get 0 local.get 1 i32.rem_s))"#,
             "mv",
         );
-        assert_eq!(sql2!(i32, i64, "SELECT r0, r1 FROM mv.pair()"), (1, 2));
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT format('%s %s', pg_typeof(r0), pg_typeof(r1)) FROM mv.pair()"
-            ),
+        sql_assert_eq!((i32, i64), "SELECT r0, r1 FROM mv.pair()", (1, 2));
+        sql_assert_eq!(
+            String,
+            "SELECT format('%s %s', pg_typeof(r0), pg_typeof(r1)) FROM mv.pair()",
             "integer bigint"
         );
-        assert_eq!(
-            sql2!(i32, i32, "SELECT r0, r1 FROM mv.divmod(17, 5)"),
-            (3, 2)
-        );
-        assert!(sql1!(
-            bool,
-            "SELECT r0 IS NULL AND r1 IS NULL FROM mv.divmod(17, NULL)"
-        ));
+        sql_assert_eq!((i32, i32), "SELECT r0, r1 FROM mv.divmod(17, 5)", (3, 2));
+        sql_assert!("SELECT r0 IS NULL AND r1 IS NULL FROM mv.divmod(17, NULL)");
     }
 
     /// A NULL argument makes the generated function return NULL without calling the export.
@@ -665,11 +672,11 @@ mod tests {
             "nul",
         );
         sql!("SELECT nul.bump(NULL)");
-        assert!(sql1!(bool, "SELECT nul.add(1, NULL) IS NULL"));
-        assert_eq!(sql1!(i32, "SELECT nul.calls()"), 0);
+        sql_assert!("SELECT nul.add(1, NULL) IS NULL");
+        sql_assert_eq!(i32, "SELECT nul.calls()", 0);
         sql!("SELECT nul.bump(0)");
-        assert_eq!(sql1!(i32, "SELECT nul.add(1, 2)"), 3);
-        assert_eq!(sql1!(i32, "SELECT nul.calls()"), 2);
+        sql_assert_eq!(i32, "SELECT nul.add(1, 2)", 3);
+        sql_assert_eq!(i32, "SELECT nul.calls()", 2);
     }
 
     /// `USAGE` on schema `wasmer` is all a role needs to load modules, call the generated
@@ -683,12 +690,9 @@ mod tests {
         sql!(
             r#"SELECT wasmer.new_instance(tests.wat2wasm('(module (func (export "one") (result i32) i32.const 1))'), 'mine')"#
         );
-        assert_eq!(sql1!(i32, "SELECT mine.one()"), 1);
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
-        assert_eq!(
-            sql1!(i64, "SELECT count(*) FROM wasmer.exported_functions"),
-            1
-        );
+        sql_assert_eq!(i32, "SELECT mine.one()", 1);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 1);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.exported_functions", 1);
     }
 
     /// A module is registered when it is loaded, and another connection loads it on the first
@@ -701,25 +705,23 @@ mod tests {
                    global.get $calls i32.const 1 i32.add global.set $calls global.get $calls))"#,
             "lazy",
         );
-        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 1);
-        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 2);
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT format('%s %s', id, size > 0) FROM wasmer.modules"
-            ),
+        sql_assert_eq!(i32, "SELECT lazy.bump()", 1);
+        sql_assert_eq!(i32, "SELECT lazy.bump()", 2);
+        sql_assert_eq!(
+            String,
+            "SELECT format('%s %s', id, size > 0) FROM wasmer.modules",
             format!("{id} t")
         );
 
         sql!("SELECT tests.forget_instances()");
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
-        assert_eq!(sql1!(i32, "SELECT lazy.bump()"), 1);
-        assert_eq!(sql1!(String, "SELECT id::text FROM wasmer.instances"), id);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 0);
+        sql_assert_eq!(i32, "SELECT lazy.bump()", 1);
+        sql_assert_eq!(String, "SELECT id::text FROM wasmer.instances", id);
 
         // Loading the same module into another namespace keeps the one row.
         sql!("CREATE SCHEMA lazier");
         sql!("SELECT wasmer.new_instance(module, 'lazier') FROM wasmer._modules");
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 1);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.modules", 1);
     }
 
     /// Only the extension touches `wasmer._modules`. A role with `USAGE` registers modules and gets
@@ -768,13 +770,14 @@ mod tests {
         ] {
             assert_eq!(error_of(sql), "permission denied for view modules", "{sql}");
         }
-        assert_eq!(sql1!(String, "SELECT id::text FROM wasmer.modules"), id);
+        sql_assert_eq!(String, "SELECT id::text FROM wasmer.modules", id);
 
         sql!("SET LOCAL search_path = hostile, pg_catalog");
         sql!("SELECT tests.forget_instances()");
-        assert_eq!(sql1!(i32, "SELECT mine.one()"), 1);
-        assert_eq!(
-            sql1!(String, "SELECT current_user::pg_catalog.text"),
+        sql_assert_eq!(i32, "SELECT mine.one()", 1);
+        sql_assert_eq!(
+            String,
+            "SELECT current_user::pg_catalog.text",
             "wasmer_user"
         );
     }
@@ -820,15 +823,13 @@ mod tests {
                          local.get 0 local.get 0 i64.extend_i32_s))"#,
             "safe",
         );
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT pg_catalog.pg_get_function_arguments('safe.sum'::pg_catalog.regproc)"
-            ),
+        sql_assert_eq!(
+            String,
+            "SELECT pg_catalog.pg_get_function_arguments('safe.sum'::pg_catalog.regproc)",
             "integer, bigint"
         );
-        assert_eq!(sql1!(i64, "SELECT safe.sum(1, 2::pg_catalog.int8)"), 3);
-        assert_eq!(sql2!(i32, i64, "SELECT r0, r1 FROM safe.pair(5)"), (5, 5));
+        sql_assert_eq!(i64, "SELECT safe.sum(1, 2::pg_catalog.int8)", 3);
+        sql_assert_eq!((i32, i64), "SELECT r0, r1 FROM safe.pair(5)", (5, 5));
     }
 
     /// Each entry point takes only the exports with its number of results, and only integer
@@ -914,8 +915,8 @@ mod tests {
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        assert_eq!(sql1!(i32, "SELECT r2 FROM outs.fits({arguments})"), 97);
-        assert!(sql1!(bool, "SELECT to_regproc('outs.too_many') IS NULL"));
+        sql_assert_eq!(i32, "SELECT r2 FROM outs.fits({arguments})", 97);
+        sql_assert!("SELECT to_regproc('outs.too_many') IS NULL");
     }
 
     /// An export name is arbitrary text chosen by whoever built the module. It must reach the
@@ -930,14 +931,12 @@ mod tests {
                    (result i32) i32.const 7))"#,
             "inj",
         );
-        assert_eq!(sql1!(i32, r#"SELECT inj."a$F$b"()"#), 5);
-        assert_eq!(sql1!(i32, r#"SELECT inj."q'$$\"()"#), 6);
-        assert!(sql1!(bool, "SELECT to_regclass('injected') IS NULL"));
-        assert_eq!(
-            sql1!(
-                i64,
-                "SELECT count(*) FROM pg_proc WHERE pronamespace = 'inj'::regnamespace"
-            ),
+        sql_assert_eq!(i32, r#"SELECT inj."a$F$b"()"#, 5);
+        sql_assert_eq!(i32, r#"SELECT inj."q'$$\"()"#, 6);
+        sql_assert!("SELECT to_regclass('injected') IS NULL");
+        sql_assert_eq!(
+            i64,
+            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'inj'::regnamespace",
             3
         );
     }
@@ -975,8 +974,8 @@ mod tests {
                  EXCEPTION WHEN {sqlstate} THEN NULL; END $$"
             );
         }
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 0);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 0);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.modules", 0);
     }
 
     /// `wasmer.remove_module` unregisters a module and drops the functions generated for it, in
@@ -1040,19 +1039,15 @@ mod tests {
         assert!(remove(&id));
         assert_eq!(functions("rm"), "mine,nothing,one,routine,two,wrapper");
         assert_eq!(functions("rm_too"), "");
-        assert_eq!(sql1!(i32, "SELECT rm.one()"), 11);
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT string_agg(id::text, ',' ORDER BY id) FROM wasmer.instances"
-            ),
+        sql_assert_eq!(i32, "SELECT rm.one()", 11);
+        sql_assert_eq!(
+            String,
+            "SELECT string_agg(id::text, ',' ORDER BY id) FROM wasmer.instances",
             other
         );
-        assert_eq!(
-            sql1!(
-                String,
-                "SELECT string_agg(id::text, ',') FROM wasmer.modules"
-            ),
+        sql_assert_eq!(
+            String,
+            "SELECT string_agg(id::text, ',') FROM wasmer.modules",
             other
         );
         assert!(!remove(&id));
@@ -1060,8 +1055,8 @@ mod tests {
         assert!(remove(&other));
         assert_eq!(functions("rm"), "mine,nothing,routine,wrapper");
         assert_eq!(functions("rm_other"), "");
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.modules"), 0);
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.modules", 0);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 0);
         assert_eq!(
             error_of("SELECT wasmer.remove_module(NULL)"),
             "wasmer.remove_module: id must not be NULL"
@@ -1095,19 +1090,16 @@ mod tests {
             refused(&format!("SELECT {remove}"));
             sql!("RESET ROLE");
             assert_eq!(registered(), 1);
-            assert_eq!(
-                sql1!(i32, "SELECT wasmer_alice.one() + wasmer_bob.one()"),
-                2
-            );
+            sql_assert_eq!(i32, "SELECT wasmer_alice.one() + wasmer_bob.one()", 2);
         }
 
         sql!("SET LOCAL ROLE wasmer_bob");
         sql!("DROP FUNCTION wasmer_bob.one()");
         sql!("SET LOCAL ROLE wasmer_alice");
-        assert!(sql1!(bool, "SELECT {remove}"));
+        sql_assert!("SELECT {remove}");
         assert_eq!(registered(), 0);
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 0);
-        assert!(sql1!(bool, "SELECT to_regproc('wasmer_alice.one') IS NULL"));
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 0);
+        sql_assert!("SELECT to_regproc('wasmer_alice.one') IS NULL");
     }
 
     /// A generated function carries its module's id as `SET wasmer.module`, in the one form that
@@ -1119,11 +1111,9 @@ mod tests {
             r#"(module (func (export "one") (result i32) i32.const 1))"#,
             "tagged",
         );
-        assert_eq!(
-            sql1!(
-                Vec<String>,
-                "SELECT proconfig FROM pg_proc WHERE oid = 'tagged.one'::regproc"
-            ),
+        sql_assert_eq!(
+            Vec<String>,
+            "SELECT proconfig FROM pg_proc WHERE oid = 'tagged.one'::regproc",
             [format!("wasmer.module={id}")]
         );
         for sql in [
@@ -1158,7 +1148,7 @@ mod tests {
     fn same_bytes_keep_one_row() {
         let first = runtime::new_instance(TESTS_WASM);
         assert_eq!(first, runtime::new_instance(TESTS_WASM));
-        assert_eq!(sql1!(i64, "SELECT count(*) FROM wasmer.instances"), 1);
+        sql_assert_eq!(i64, "SELECT count(*) FROM wasmer.instances", 1);
     }
 }
 
