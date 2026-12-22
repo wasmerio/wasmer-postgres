@@ -347,6 +347,12 @@ at the top of the file), and in the PL/pgSQL function of
 [`benchmarks/fibonacci.sql`](benchmarks/fibonacci.sql). Both return the
 same result for every n.
 
+[`benchmarks/run.sh`](benchmarks/run.sh) runs the benchmark against the
+database that libpq's environment variables (`PGHOST`, `PGPORT`,
+`PGDATABASE`, …) name. It first checks both functions against results
+computed outside of them, and times nothing if one differs. Then it
+prints the figures below:
+
   * **Per call** is the time of one call inside a query, from `EXPLAIN
     (ANALYZE, TIMING OFF) SELECT count(f(n)) FROM generate_series(1,
     calls)` divided by the number of calls.
