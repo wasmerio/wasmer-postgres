@@ -337,16 +337,35 @@ SELECT wasmer.remove_module('d722d20e-4531-5706-a7e1-1a23f63cdfb7');
 Benchmarks are useless most of the time, but it shows that WebAssembly
 can be a credible alternative to procedural languages such as
 PL/pgSQL. Please, don't take those numbers for granted, it can change
-at any time, but it shows promising results. They were measured with
-the 0.1.0 version (Wasmer 0.6, Postgres 10) and have not been measured
-again since:
+at any time, but it shows promising results.
+
+The benchmark computes the n-th Fibonacci number modulo 1 000 000 007
+in a loop of n iterations, with 64-bit integers, in
+[`benchmarks/fibonacci.rs`](benchmarks/fibonacci.rs) compiled to
+[`benchmarks/fibonacci.wasm`](benchmarks/fibonacci.wasm) (the command is
+at the top of the file), and in the PL/pgSQL function of
+[`benchmarks/fibonacci.sql`](benchmarks/fibonacci.sql). Both return the
+same result for every n.
+
+  * **Per call** is the time of one call inside a query, from `EXPLAIN
+    (ANALYZE, TIMING OFF) SELECT count(f(n)) FROM generate_series(1,
+    calls)` divided by the number of calls.
+  * **Per query** is the latency of `SELECT f(n)` as one client sees it
+    over a TCP connection to localhost, from `pgbench -n -c 1 -T 10 -M
+    prepared`.
+
+Each figure is the median of 5 runs, measured with 0.2.0 (Wasmer 7.5,
+Cranelift), on a release build of Postgres 18.6, on an Intel Core
+i5-1035G1 under Linux:
 
 <table>
   <thead>
     <tr>
       <th>Benchmark</th>
       <th>Runtime</th>
-      <th align="right">Time (ms)</th>
+      <th align="right">Per call (µs)</th>
+      <th align="right">Ratio</th>
+      <th align="right">Per query (ms)</th>
       <th align="right">Ratio</th>
     </tr>
   </thead>
@@ -354,38 +373,58 @@ again since:
     <tr>
       <td rowspan="2">Fibonacci (n = 50)</td>
       <td><code>wasmer-postgres</code></td>
-      <td align="right">0.206</td>
+      <td align="right">2.8</td>
+      <td align="right">1×</td>
+      <td align="right">0.028</td>
       <td align="right">1×</td>
     </tr>
     <tr>
       <td>PL/pgSQL</td>
-      <td align="right">0.431</td>
-      <td align="right">2×</td>
+      <td align="right">8.8</td>
+      <td align="right">3×</td>
+      <td align="right">0.037</td>
+      <td align="right">1.3×</td>
     </tr>
     <tr>
       <td rowspan="2">Fibonacci (n = 500)</td>
       <td><code>wasmer-postgres</code></td>
-      <td align="right">0.217</td>
+      <td align="right">4.9</td>
+      <td align="right">1×</td>
+      <td align="right">0.034</td>
       <td align="right">1×</td>
     </tr>
     <tr>
       <td>PL/pgSQL</td>
-      <td align="right">2.189</td>
-      <td align="right">10×</td>
+      <td align="right">85</td>
+      <td align="right">17×</td>
+      <td align="right">0.123</td>
+      <td align="right">3.6×</td>
     </tr>
     <tr>
       <td rowspan="2">Fibonacci (n = 5000)</td>
       <td><code>wasmer-postgres</code></td>
-      <td align="right">0.257</td>
+      <td align="right">25</td>
+      <td align="right">1×</td>
+      <td align="right">0.057</td>
       <td align="right">1×</td>
     </tr>
     <tr>
       <td>PL/pgSQL</td>
-      <td align="right">18.643</td>
-      <td align="right">73×</td>
+      <td align="right">806</td>
+      <td align="right">32×</td>
+      <td align="right">0.977</td>
+      <td align="right">17×</td>
     </tr>
   </tbody>
 </table>
+
+Most of a call's time for small n is the generated function itself,
+not the WebAssembly code: its PL/pgSQL body and its `SET wasmer.module`
+clause cost about 2.4 µs a call, and the call into WebAssembly that
+they make about 0.5 µs. An iteration of the loop then costs about 5 ns
+in WebAssembly and 160 ns in PL/pgSQL. Over a connection, the round
+trip of about 25 µs costs as much as the WebAssembly function at
+n = 5000, and more for smaller n.
 
 # Test
 
