@@ -14,7 +14,6 @@
   | `wasm_new_instance(text, text)` | `wasmer.new_instance(bytea, text)`: takes the module's bytes, not its path, and returns a `uuid` |
   | `wasm.instances` | `wasmer.instances` |
   | `wasm.exported_functions` | `wasmer.exported_functions` |
-
   | generated `<namespace>_<export>` | `<namespace>.<export>`, in a schema named after the namespace |
 
   The generated functions keep their signatures. Instance IDs change: they are now derived from a
