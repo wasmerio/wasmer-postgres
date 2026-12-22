@@ -153,5 +153,10 @@ call them.
   `v128`, references) gets no SQL function, with a `WARNING`, and its unsupported types are `NULL`
   in `wasmer.exported_functions`. In 0.1.0 it got a function with `numeric` in place of those types,
   which raised an error when it took one and returned NULL when it returned one.
+- An exported function whose name is empty or longer than 63 bytes (`max_identifier_length`) gets
+  no SQL function either, with a `WARNING`, and is still listed in `wasmer.exported_functions`. In
+  0.1.0 an empty name made `wasm_new_instance` fail, and a name that made `<namespace>_<export>`
+  longer than 63 bytes was cut to that length, so two exports could become one function. The
+  namespace no longer counts towards the limit: it is the schema now.
 
 [pgrx]: https://github.com/pgcentralfoundation/pgrx

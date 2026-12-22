@@ -176,7 +176,10 @@ So far, only the WebAssembly types `i32` and `i64` are supported; they
 respectively map to `integer` and `bigint` in Postgres. An exported
 function that takes or returns another type (`f32`, `f64`, `v128` or a
 reference) gets no SQL function: `wasmer.new_instance` skips it with a
-`WARNING`.
+`WARNING`. So does an export whose name is empty or longer than 63
+bytes (`max_identifier_length`), which Postgres cannot keep as a
+function name. All of them are still listed in
+`wasmer.exported_functions`.
 
 The generated functions are `STRICT`: when an argument is `NULL`, they
 return `NULL` without calling the exported function.

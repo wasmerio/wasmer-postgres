@@ -77,6 +77,16 @@ BEGIN
             CONTINUE;
         END IF;
 
+        -- Postgres would cut a longer name to max_identifier_length bytes, with only a NOTICE, and
+        -- two exports that share that prefix would become one function. An empty name is no
+        -- identifier at all: CREATE FUNCTION would fail, and with it every other export.
+        IF octet_length(exported_function.name) NOT BETWEEN 1 AND current_setting('max_identifier_length')::int THEN
+            RAISE WARNING 'wasmer.new_instance: export `%` has a name that cannot be a function name, no function generated',
+                exported_function.name
+                USING HINT = format('A name must be 1 to %s bytes long.', current_setting('max_identifier_length'));
+            CONTINUE;
+        END IF;
+
         -- Postgres functions take at most 100 parameters (FUNC_MAX_ARGS), OUT parameters included:
         -- one per result when there are several. Beyond that CREATE FUNCTION would fail.
         -- The parentheses matter: PL/pgSQL ends an IF condition at the first THEN outside them.

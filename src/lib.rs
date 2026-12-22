@@ -920,14 +920,15 @@ mod tests {
     }
 
     /// An export name is arbitrary text chosen by whoever built the module. It must reach the
-    /// generated function as data only, whatever quoting characters it contains.
+    /// generated function as data only, whatever quoting characters it contains. The last one
+    /// fits in 63 bytes, so that it reaches `CREATE FUNCTION` instead of being skipped.
     #[pg_test]
     fn export_name_cannot_inject_sql() {
         load(
             r#"(module
                  (func (export "a$F$b") (result i32) i32.const 5)
                  (func (export "q'$$\\") (result i32) i32.const 6)
-                 (func (export "x$F$ LANGUAGE plpgsql SET check_function_bodies = off; CREATE TABLE injected (); --")
+                 (func (export "x$F$ SET check_function_bodies=off; CREATE TABLE injected(); --")
                    (result i32) i32.const 7))"#,
             "inj",
         );
@@ -938,6 +939,35 @@ mod tests {
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'inj'::regnamespace",
             3i64
         );
+    }
+
+    /// An export whose name Postgres cannot keep as a function name, empty or longer than
+    /// `max_identifier_length` bytes, is listed but gets no function. Postgres would cut a long
+    /// name, so two exports with the same first 63 bytes would become one function. The other
+    /// exports still get theirs, and a name of exactly 63 bytes, multi-byte characters
+    /// included, is kept whole.
+    #[pg_test]
+    fn names_postgres_cannot_keep_get_no_function() {
+        let kept = format!("{}é", "a".repeat(61));
+        let cut = "b".repeat(63);
+        load(
+            &format!(
+                r#"(module (func (export "") (result i32) i32.const 1)
+                           (func (export "{kept}") (result i32) i32.const 2)
+                           (func (export "{cut}x") (result i32) i32.const 3)
+                           (func (export "{cut}y") (result i32) i32.const 4)
+                           (func (export "ok") (result i32) i32.const 5))"#
+            ),
+            "names",
+        );
+        sql_assert_eq!(
+            "SELECT string_agg(proname, ',' ORDER BY proname) \
+             FROM pg_proc WHERE pronamespace = 'names'::regnamespace",
+            format!("{kept},ok")
+        );
+        sql_assert_eq!(r#"SELECT names."{kept}"()"#, 2);
+        sql_assert_eq!("SELECT names.ok()", 5);
+        sql_assert_eq!("SELECT count(*) FROM wasmer.exported_functions", 5i64);
     }
 
     /// A module that cannot be loaded is an ERROR with a SQLSTATE that says which step failed, and
