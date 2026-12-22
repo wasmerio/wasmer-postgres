@@ -1129,6 +1129,56 @@ mod tests {
         sql_assert!("SELECT to_regproc('wasmer_alice.one') IS NULL");
     }
 
+    /// `wasmer._remove_module`, the second half of `wasmer.remove_module`, is callable on its own,
+    /// but refuses while a function tagged with the module remains, whoever owns it, and even
+    /// with a `search_path` whose `text = text` says no to everything. A tagged procedure does not
+    /// count, as `wasmer.remove_module` leaves it.
+    #[pg_test]
+    fn unregistering_needs_the_functions_gone() {
+        // Bytes no other test loads: tests run concurrently, and one that registers the same
+        // module waits for this one's row in wasmer._modules, while this one waits for its GRANT.
+        let id = load(
+            r#"(module (func (export "kept") (result i32) i32.const 41))"#,
+            "kept",
+        );
+        sql!(
+            "CREATE PROCEDURE kept.routine() LANGUAGE sql SET wasmer.module = '{id}' AS 'SELECT 1'"
+        );
+        sql!("CREATE ROLE wasmer_other");
+        sql!("GRANT USAGE ON SCHEMA wasmer TO wasmer_other");
+        sql!("CREATE SCHEMA hostile");
+        sql!(
+            "CREATE FUNCTION hostile.text_eq(text, text) RETURNS bool LANGUAGE sql AS 'SELECT false'"
+        );
+        sql!(
+            "CREATE OPERATOR hostile.= (LEFTARG = text, RIGHTARG = text, FUNCTION = hostile.text_eq)"
+        );
+        sql!("GRANT USAGE ON SCHEMA hostile TO wasmer_other");
+        let unregister = format!("SELECT wasmer._remove_module('{id}')");
+
+        sql!("SET LOCAL ROLE wasmer_other");
+        for search_path in ["pg_catalog", "hostile, pg_catalog"] {
+            sql!("SET LOCAL search_path = {search_path}");
+            assert_eq!(
+                error_of(&unregister),
+                format!(
+                    "cannot unregister the module of instance `{id}`: functions tagged with it remain"
+                ),
+                "{search_path}"
+            );
+        }
+        sql!("RESET search_path");
+        sql!("RESET ROLE");
+        sql_assert_eq!("SELECT count(*) FROM wasmer.modules", 1i64);
+        sql_assert_eq!("SELECT kept.kept()", 41);
+
+        sql!("DROP FUNCTION kept.kept()");
+        sql!("SET LOCAL ROLE wasmer_other");
+        sql_assert!("{unregister}");
+        sql!("RESET ROLE");
+        sql_assert_eq!("SELECT count(*) FROM wasmer.modules", 0i64);
+    }
+
     /// A generated function carries its module's id as `SET wasmer.module`, in the one form that
     /// `wasmer.remove_module` matches. The prefix `wasmer.` is reserved: a setting the extension
     /// does not declare is refused, so a misspelt tag is too.

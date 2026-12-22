@@ -8,6 +8,8 @@
 //!
 //! Nothing here may run inside `runtime::with_runtime`: SPI can raise an ERROR.
 
+use pgrx::function_name;
+use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::prelude::*;
 use uuid::Uuid;
 
@@ -65,11 +67,39 @@ pub fn register(id: Uuid, module: &[u8]) {
     .unwrap_or_else(|e| error!("cannot register the module of instance `{id}`: {e}"));
 }
 
+/// Whether a function, not a procedure, is still tagged with `SET wasmer.module = '<id>'`: the ones
+/// `wasmer.remove_module` drops. Runs with the caller's rights, which can read `pg_proc`, so every
+/// name is qualified: a hostile `search_path` must not make it say no.
+fn tagged_functions_remain(id: Uuid) -> bool {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_proc \
+         WHERE prokind OPERATOR(pg_catalog.=) 'f' \
+           AND $1 OPERATOR(pg_catalog.=) ANY (proconfig))",
+        &[format!("wasmer.module={id}").into()],
+    )
+    .unwrap_or_else(|e| error!("cannot look for the functions of instance `{id}`: {e}"))
+    .unwrap_or_else(|| error!("cannot look for the functions of instance `{id}`"))
+}
+
 /// Unregisters the module `id` and unloads it from this backend; returns whether it was
 /// registered. Other backends keep their instance until they exit, but cannot load it again.
 ///
 /// The generated functions are left to the caller, which drops them with its own rights first.
+/// While one of them remains this is an ERROR, whoever calls it: the function would outlive its
+/// module, and fail in every connection that has not loaded it yet, and after a restore.
 pub fn unregister(id: Uuid) -> bool {
+    if tagged_functions_remain(id) {
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST,
+            format!(
+                "cannot unregister the module of instance `{id}`: functions tagged with it remain"
+            ),
+            function_name!(),
+        )
+        .set_hint("Call wasmer.remove_module, which drops them first.")
+        .report(PgLogLevel::ERROR);
+        unreachable!("an ERROR does not return");
+    }
     let removed = {
         let _as_owner = AsTableOwner::new();
         Spi::connect_mut(|client| {

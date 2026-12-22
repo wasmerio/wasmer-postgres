@@ -20,7 +20,7 @@ fn new_instance(module: &[u8]) -> pgrx::Uuid {
 }
 
 /// Unregisters module `id`, once `wasmer.remove_module` has dropped its generated functions, and
-/// returns whether it was registered.
+/// returns whether it was registered. Refuses while any of them remains, as when called directly.
 #[pg_extern(name = "_remove_module")]
 fn remove_module(id: pgrx::Uuid) -> bool {
     modules::unregister(from_sql(id))
