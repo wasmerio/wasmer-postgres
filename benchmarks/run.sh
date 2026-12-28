@@ -22,7 +22,7 @@ duration=${DURATION:-10}
 sizes="50 500 5000"
 tmp=$(mktemp -d)
 
-psql() { "${bin}psql" -X -q -v ON_ERROR_STOP=1 "$@"; }
+psql() { command "${bin}psql" -X -q -v ON_ERROR_STOP=1 "$@"; }
 # One value, unaligned and without a header.
 value() { psql -A -t -c "$1"; }
 median() { sort -g | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }'; }
