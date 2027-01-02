@@ -1,58 +1,36 @@
 host := "localhost"
+port := "5432"
 database := "postgres"
+pg := "pg18"
 
-# Build the `wasm` extension.
+# Build a release package of the `wasmer` extension under `target/release/`.
 build:
-	PG_INCLUDE_PATH=$(pg_config --includedir-server) cargo build --release
+	cargo pgrx package
 
-# Install the `wasm` extension
-install:
-	cd src && make install
+# Install the extension into the Postgres that `pg_config` belongs to (pass `--sudo` for a system-wide Postgres).
+install *ARGS:
+	cargo pgrx install --release {{ARGS}}
 
-# Activate and initialize the extension.
+# Start the pgrx development cluster and open `psql` in it.
+run:
+	cargo pgrx run {{pg}}
+
+# Create the extension in an existing database, after `just install`.
 activate:
-	echo 'CREATE EXTENSION wasm;' | \
-		psql -h {{host}} -d {{database}}
+	psql -h {{host}} -p {{port}} -d {{database}} -c 'CREATE EXTENSION wasmer;'
 
-	echo "SELECT wasm_init('$(pwd)/target/release/libpg_ext_wasm.dylib');" | \
-		psql -h {{host}} -d {{database}}
-
-# Test the `wasm` extension.
+# Run the Rust-level tests, then the SQL regression tests (in sequence: both install into the same Postgres).
 test:
-	#!/usr/bin/env bash
-	set -euo pipefail
-	case "{{os()}}" in
-		"macos")
-			dylib_extension="dylib"
-			;;
-		"windows")
-			dylib_extension="dll"
-			;;
-		*)
-			dylib_extension="so"
-	esac
-	echo 'DROP EXTENSION IF EXISTS wasm; CREATE EXTENSION wasm;' | psql -h $(pwd)/tests/pg -d postgres
-	echo "SELECT wasm_init('$(pwd)/target/release/libpg_ext_wasm.${dylib_extension}');" | psql -h $(pwd)/tests/pg -d postgres --echo-all
-	PG_INCLUDE_PATH=$(pg_config --includedir-server) cargo test --release --tests
+	cargo pgrx test {{pg}}
+	cargo pgrx regress {{pg}} --features pg_test
 
-# Initialize Postgres.
-pg-init:
-	pg_ctl init -D $(pwd)/tests/pg
+# Run the pre-commit lints (rustfmt, clippy, sqlfluff) on every file.
+lint:
+	.githooks/pre-commit --all
 
-# Start Postgres.
-pg-start:
-	pg_ctl -o "-k $(pwd)/tests/pg" start -D $(pwd)/tests/pg -l $(pwd)/tests/pg/pg.log
-
-# Stop Postgres.
-pg-stop:
-	pg_ctl -o "-k $(pwd)/tests/pg" stop -D $(pwd)/tests/pg
-
-# Start a shell into Postgres.
-pg-shell:
-	psql -h $(pwd)/tests/pg -d postgres
-
-pg-run-one-file FILE:
-	sed -e "s,%cwd%,$(pwd)," {{FILE}} | psql -h $(pwd)/tests/pg -d postgres --no-align | sed -e "s,$(pwd),%cwd%,"
+# Make git run `.githooks/pre-commit` before each commit.
+hooks:
+	git config core.hooksPath .githooks
 
 # Local Variables:
 # mode: makefile

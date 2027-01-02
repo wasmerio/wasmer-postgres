@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    name: Postgres ${{ matrix.pg }}
+    runs-on: ubuntu-24.04 # pinned on purpose
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 17, 18]
+    env:
+      # The runner image ships another Postgres first in PATH.
+      PG_CONFIG: /usr/lib/postgresql/${{ matrix.pg }}/bin/pg_config
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Postgres ${{ matrix.pg }}
+        run: |
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-${{ matrix.pg }} postgresql-server-dev-${{ matrix.pg }} clang
+          # The package starts a cluster on 5432; cargo-pgrx runs its own.
+          sudo systemctl stop postgresql || true
+          # Let `cargo pgrx install` write the extension without sudo.
+          sudo chown -R "$(id -un)" "$($PG_CONFIG --pkglibdir)" "$($PG_CONFIG --sharedir)/extension"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy # the action installs the minimal profile
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-pgrx
+        # Must be the same version as the `pgrx` dependency in Cargo.toml.
+        run: |
+          command -v cargo-pgrx >/dev/null && cargo pgrx --version | grep -q 0.20.1 \
+            || cargo install --locked cargo-pgrx --version 0.20.1
+
+      - name: Register Postgres ${{ matrix.pg }} with pgrx
+        run: cargo pgrx init --pg${{ matrix.pg }} "$PG_CONFIG"
+
+      - run: cargo fmt --check
+
+      - run: cargo clippy --no-default-features --features "pg${{ matrix.pg }} pg_test" -- -D warnings
+
+      - run: cargo clippy --no-default-features --features pg${{ matrix.pg }} -- -D warnings
+
+      # cargo-pgrx disables the default features and selects pgXX itself.
+      - run: cargo pgrx test pg${{ matrix.pg }}
+
+      - run: cargo pgrx regress pg${{ matrix.pg }} --features pg_test

@@ -1,0 +1,10 @@
+[sqlfluff]
+dialect = postgres
+max_line_length = 100
+# LT02: view bodies are indented under CREATE VIEW ... AS.
+# LT09: short SELECT lists stay on one line.
+exclude_rules = LT02, LT09
+
+[sqlfluff:rules:capitalisation.identifiers]
+# GRANT ... TO PUBLIC parses as an identifier.
+ignore_words = PUBLIC

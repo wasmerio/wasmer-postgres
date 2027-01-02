@@ -1,0 +1,47 @@
+#!/bin/sh
+# Runs CI's lints before a commit: rustfmt and clippy when Rust files are staged, sqlfluff on the
+# staged SQL files. `.githooks/pre-commit --all` checks every file. Install with `just hooks`;
+# skip once with `git commit --no-verify`.
+#
+# The checks read the working tree, not the index: a partly staged file is checked as it is on disk.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+if [ "${1-}" = --all ]; then
+    files=$(git ls-files)
+else
+    files=$(git diff --cached --name-only --diff-filter=ACMR)
+fi
+
+# psql echoes each regress query into tests/pg_regress/expected, so these rules, which would
+# rewrite the existing queries, are off there: the root .sqlfluff list plus the ones below.
+regress_excludes=LT02,LT09,LT14,ST06,RF04,AM04,CP02
+
+# --ignore-local-config: only the repository's .sqlfluff, not ~/.sqlfluff or a parent directory's.
+sqlfluff_lint() {
+    sqlfluff lint --ignore-local-config --config .sqlfluff "$@"
+}
+
+status=0
+
+if printf '%s\n' "$files" | grep -qE '\.rs$|(^|/)Cargo\.(toml|lock)$|^\.cargo/'; then
+    cargo fmt --check || status=1
+    # Both feature sets CI lints; cargo picks up PGRX_HOME from the environment.
+    cargo clippy --quiet --no-default-features --features "pg18 pg_test" -- -D warnings || status=1
+    cargo clippy --quiet -- -D warnings || status=1
+fi
+
+sql=$(printf '%s\n' "$files" | grep -E '\.sql$' | grep -v '^tests/pg_regress/sql/' || true)
+regress=$(printf '%s\n' "$files" | grep -E '^tests/pg_regress/sql/.*\.sql$' || true)
+if [ -n "$sql$regress" ] && ! command -v sqlfluff >/dev/null; then
+    echo "pre-commit: sqlfluff not found, SQL not linted" >&2
+    status=1
+else
+    # File names in this repository have no spaces.
+    # shellcheck disable=SC2086
+    [ -z "$sql" ] || sqlfluff_lint $sql || status=1
+    # shellcheck disable=SC2086
+    [ -z "$regress" ] || sqlfluff_lint --exclude-rules "$regress_excludes" $regress || status=1
+fi
+
+exit "$status"

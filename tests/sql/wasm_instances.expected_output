@@ -1,4 +1,0 @@
-BEGIN
-id|wasm_file
-(0 rows)
-ROLLBACK

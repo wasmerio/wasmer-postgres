@@ -1,20 +1,44 @@
 [package]
-publish = false
-name = "pg-ext-wasm"
-version = "0.0.1"
+name = "wasmer-postgres"
+version = "0.2.0"
 authors = ["Ivan Enderlin <ivan.enderlin@hoa-project.net>"]
-edition = "2018"
-description = "Postgres extension to run WebAssembly binaries"
-repository = "https://github.com/wasmerio/pg-ext-wasm"
+edition = "2024"
+rust-version = "1.99.1"  # pgrx 0.20.1
+publish = false
+autoexamples = false     # examples/simple.rs is a wasm source, not a runnable example
+description = "Postgres extension to run WebAssembly binaries with Wasmer"
+repository = "https://github.com/wasmerio/wasmer-postgres"
+license = "MIT"
 keywords = ["postgres", "pg", "webassembly", "wasm"]
 categories = ["wasm"]
 
 [lib]
+name = "wasmer"          # must equal the extension name: pgrx-tests runs CREATE EXTENSION <lib name>
 crate-type = ["cdylib"]
 
+[features]
+default = ["pg18"]
+pg16 = ["pgrx/pg16", "pgrx-tests/pg16"]
+pg17 = ["pgrx/pg17", "pgrx-tests/pg17"]
+pg18 = ["pgrx/pg18", "pgrx-tests/pg18"]
+pg_test = ["wasmer/wat"]   # WAT test modules
+
 [dependencies]
-uuid = { version = "0.7", features = ["v5"] }
-wasmer-runtime = "0.6.0"
-wasmer-runtime-core = "0.6.0"
-pg-extend = { git = "https://github.com/bluejekyll/pg-extend-rs", branch = "master" }
-pg-extern-attr = { git = "https://github.com/bluejekyll/pg-extend-rs", branch = "master" }
+pgrx = "=0.20.1"
+wasmer = { version = "=7.5.0", default-features = false, features = ["sys", "cranelift"] }
+rayon = "1.12"   # only to configure the global pool wasmer compiles on; already in wasmer's tree
+libc = "0.2"     # signal mask around compilation, raise/sigmask in tests; pgrx does not re-export it
+uuid = { version = "1", features = ["v5"] }
+blake3 = "1"
+
+[dev-dependencies]
+pgrx-tests = "=0.20.1"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+lto = "fat"
+codegen-units = 1

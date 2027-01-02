@@ -1,0 +1,7 @@
+BEGIN;
+SELECT * FROM wasmer.instances;
+ id 
+----
+(0 rows)
+
+ROLLBACK;

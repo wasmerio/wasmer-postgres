@@ -1,0 +1,55 @@
+\getenv abs_srcdir PG_ABS_SRCDIR
+BEGIN;
+CREATE SCHEMA test;
+SELECT wasmer.new_instance(pg_read_binary_file(:'abs_srcdir' || '/../wasm/tests.wasm'), 'test');
+WARNING:  wasmer.new_instance: export `f32_f32` takes or returns a type that has no SQL counterpart, no function generated
+WARNING:  wasmer.new_instance: export `f64_f64` takes or returns a type that has no SQL counterpart, no function generated
+WARNING:  wasmer.new_instance: export `i32_i64_f32_f64_f64` takes or returns a type that has no SQL counterpart, no function generated
+             new_instance             
+--------------------------------------
+ 0ebdf2c7-54c5-530a-ae1b-aba33f5057c6
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.sum(1, 2) AS x) AS T;
+  type   | x 
+---------+---
+ integer | 3
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.arity_0() AS x) AS T;
+  type   | x  
+---------+----
+ integer | 42
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.i32_i32(7) AS x) AS T;
+  type   | x 
+---------+---
+ integer | 7
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.i64_i64(7) AS x) AS T;
+  type  | x 
+--------+---
+ bigint | 7
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.bool_casted_to_i32() AS x) AS T;
+  type   | x 
+---------+---
+ integer | 1
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.string() AS x) AS T;
+  type   |    x    
+---------+---------
+ integer | 1048576
+(1 row)
+
+SELECT pg_typeof(x) AS type, x FROM (SELECT test.void() AS x) AS T;
+ type | x 
+------+---
+ void | 
+(1 row)
+
+ROLLBACK;
